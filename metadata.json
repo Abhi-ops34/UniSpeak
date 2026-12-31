@@ -1,0 +1,10 @@
+{
+  "name": "UniSpeak",
+  "description": "UniSpeak — an A1–B2 AI conversation studio for Hindi, Spanish, French, Russian, Japanese, Mandarin, German, and Italian.",
+  "requestFramePermissions": [
+    "microphone"
+  ],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

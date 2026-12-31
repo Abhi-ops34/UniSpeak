@@ -1,0 +1,272 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global safety net: deny all reads and writes unless explicitly matched below
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // ---- Shared hardened primitives ----
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isSignedIn() {
+      return request.auth != null && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isBoundedString(val, minLen, maxLen) {
+      return val is string && val.size() >= minLen && val.size() <= maxLen;
+    }
+
+    function isOptionalBoundedString(data, key, maxLen) {
+      return !(key in data) || (data[key] is string && data[key].size() <= maxLen);
+    }
+
+    function isOptionalBool(data, key) {
+      return !(key in data) || data[key] is bool;
+    }
+
+    // ---- Validation blueprints (used on BOTH create and update) ----
+    function isValidUserState(data, userId) {
+      return data.keys().hasAll(['ownerId', 'profile', 'tunnel', 'selectedTutorId', 'completedTopicIds', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'profile', 'tunnel', 'selectedTutorId', 'completedTopicIds', 'createdAt', 'updatedAt'])
+        && data.ownerId is string && data.ownerId == userId
+        && data.profile is map && data.profile.size() <= 30
+        && data.tunnel is map && data.tunnel.size() <= 15
+        && isBoundedString(data.selectedTutorId, 1, 64)
+        && data.completedTopicIds is list
+        && data.completedTopicIds.size() <= 250
+        && (data.completedTopicIds.size() == 0 || data.completedTopicIds[0] is string)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidSession(data, userId, sessionId) {
+      return data.keys().hasAll([
+          'ownerId', 'id', 'topicId', 'topicTitle', 'topicCategory',
+          'tutorId', 'mode', 'startedAt', 'sessionUpdatedAt',
+          'durationSeconds', 'wordsPracticed', 'messages', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'id', 'topicId', 'topicTitle', 'topicCategory',
+          'tutorId', 'mode', 'startedAt', 'sessionUpdatedAt',
+          'durationSeconds', 'wordsPracticed', 'completed', 'messages',
+          'report', 'createdAt', 'updatedAt'
+        ])
+        && data.ownerId is string && data.ownerId == userId
+        && isValidId(data.id) && data.id == sessionId
+        && isBoundedString(data.topicId, 1, 128)
+        && isBoundedString(data.topicTitle, 1, 200)
+        && isBoundedString(data.topicCategory, 1, 80)
+        && isBoundedString(data.tutorId, 1, 64)
+        && data.mode in ['chat', 'call', 'teaching']
+        && isBoundedString(data.startedAt, 0, 64)
+        && isBoundedString(data.sessionUpdatedAt, 0, 64)
+        && data.durationSeconds is number && data.durationSeconds >= 0 && data.durationSeconds <= 864000
+        && data.wordsPracticed is number && data.wordsPracticed >= 0 && data.wordsPracticed <= 500000
+        && isOptionalBool(data, 'completed')
+        && data.messages is list && data.messages.size() <= 200
+        && (data.messages.size() == 0 || data.messages[0] is map)
+        && (!('report' in data) || data.report == null || (data.report is map && data.report.size() <= 15))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidVocab(data, userId, wordId) {
+      return data.keys().hasAll([
+          'ownerId', 'id', 'hindi', 'english', 'ease', 'interval', 'reps', 'nextReview', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'id', 'hindi', 'romanized', 'english', 'partOfSpeech',
+          'exampleHindi', 'exampleEnglish', 'source', 'addedAt',
+          'ease', 'interval', 'reps', 'nextReview', 'mastered', 'createdAt', 'updatedAt'
+        ])
+        && data.ownerId is string && data.ownerId == userId
+        && isValidId(data.id) && data.id == wordId
+        && isBoundedString(data.hindi, 1, 200)
+        && isOptionalBoundedString(data, 'romanized', 200)
+        && isBoundedString(data.english, 1, 400)
+        && isOptionalBoundedString(data, 'partOfSpeech', 100)
+        && isOptionalBoundedString(data, 'exampleHindi', 600)
+        && isOptionalBoundedString(data, 'exampleEnglish', 600)
+        && isOptionalBoundedString(data, 'source', 200)
+        && isOptionalBoundedString(data, 'addedAt', 64)
+        && data.ease is number && data.ease >= 1.0 && data.ease <= 10.0
+        && data.interval is number && data.interval >= 0 && data.interval <= 36500
+        && data.reps is number && data.reps >= 0 && data.reps <= 10000
+        && isBoundedString(data.nextReview, 1, 64)
+        && isOptionalBool(data, 'mastered')
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidCustomTopic(data, userId, topicId) {
+      return data.keys().hasAll([
+          'ownerId', 'id', 'title', 'category', 'level', 'estimatedMinutes', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'id', 'title', 'titleHindi', 'category', 'description',
+          'scenarioPrompt', 'openingMessageHindi', 'openingMessageEnglish',
+          'level', 'estimatedMinutes', 'iconName', 'isCustom', 'ringBg',
+          'accentHex', 'keyVocab', 'createdAt', 'updatedAt'
+        ])
+        && data.ownerId is string && data.ownerId == userId
+        && isValidId(data.id) && data.id == topicId
+        && isBoundedString(data.title, 1, 200)
+        && isOptionalBoundedString(data, 'titleHindi', 200)
+        && isBoundedString(data.category, 1, 80)
+        && isOptionalBoundedString(data, 'description', 1000)
+        && isOptionalBoundedString(data, 'scenarioPrompt', 1500)
+        && isOptionalBoundedString(data, 'openingMessageHindi', 800)
+        && isOptionalBoundedString(data, 'openingMessageEnglish', 800)
+        && data.level in ['A1', 'A2', 'B1', 'B2']
+        && data.estimatedMinutes is number && data.estimatedMinutes >= 1 && data.estimatedMinutes <= 240
+        && isOptionalBoundedString(data, 'iconName', 64)
+        && isOptionalBool(data, 'isCustom')
+        && isOptionalBoundedString(data, 'ringBg', 32)
+        && isOptionalBoundedString(data, 'accentHex', 32)
+        && (!('keyVocab' in data) || (data.keyVocab is list && data.keyVocab.size() <= 30 && (data.keyVocab.size() == 0 || data.keyVocab[0] is map)))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidStory(data, userId, storyId) {
+      return data.keys().hasAll([
+          'ownerId', 'id', 'titleHindi', 'hindiStory', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'id', 'titleHindi', 'titleEnglish', 'hindiStory',
+          'englishTranslation', 'comprehensionQuestion', 'wordsUsed',
+          'storyCreatedAt', 'createdAt', 'updatedAt'
+        ])
+        && data.ownerId is string && data.ownerId == userId
+        && isValidId(data.id) && data.id == storyId
+        && isBoundedString(data.titleHindi, 1, 200)
+        && isOptionalBoundedString(data, 'titleEnglish', 200)
+        && isBoundedString(data.hindiStory, 1, 6000)
+        && isOptionalBoundedString(data, 'englishTranslation', 6000)
+        && isOptionalBoundedString(data, 'comprehensionQuestion', 600)
+        && (!('wordsUsed' in data) || (data.wordsUsed is list && data.wordsUsed.size() <= 30 && (data.wordsUsed.size() == 0 || data.wordsUsed[0] is string)))
+        && isOptionalBoundedString(data, 'storyCreatedAt', 64)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // ---- Private learner state & settings ----
+    match /users/{userId}/state/{stateId} {
+      allow get: if isOwner(userId) && isValidId(userId) && isValidId(stateId);
+      allow list: if isOwner(userId) && existing().ownerId == request.auth.uid;
+      allow create: if isOwner(userId) && isValidId(userId) && isValidId(stateId)
+        && isValidUserState(incoming(), userId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isOwner(userId) && isValidId(userId) && isValidId(stateId)
+        && isValidUserState(incoming(), userId)
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['profile', 'tunnel', 'selectedTutorId', 'completedTopicIds', 'updatedAt']);
+      allow delete: if isOwner(userId) && isValidId(userId) && isValidId(stateId);
+    }
+
+    // ---- Private chat, teaching, and voice call sessions ----
+    match /users/{userId}/sessions/{sessionId} {
+      allow get: if isOwner(userId) && isValidId(userId) && isValidId(sessionId);
+      allow list: if isOwner(userId) && existing().ownerId == request.auth.uid;
+      allow create: if isOwner(userId) && isValidId(userId) && isValidId(sessionId)
+        && isValidSession(incoming(), userId, sessionId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isOwner(userId) && isValidId(userId) && isValidId(sessionId)
+        && isValidSession(incoming(), userId, sessionId)
+        && incoming().ownerId == existing().ownerId
+        && incoming().id == existing().id
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'topicId', 'topicTitle', 'topicCategory', 'tutorId', 'mode',
+          'sessionUpdatedAt', 'durationSeconds', 'wordsPracticed',
+          'completed', 'messages', 'report', 'updatedAt'
+        ]);
+      allow delete: if isOwner(userId) && isValidId(userId) && isValidId(sessionId);
+    }
+
+    // ---- Private saved Hindi vocabulary cards ----
+    match /users/{userId}/vocab/{wordId} {
+      allow get: if isOwner(userId) && isValidId(userId) && isValidId(wordId);
+      allow list: if isOwner(userId) && existing().ownerId == request.auth.uid;
+      allow create: if isOwner(userId) && isValidId(userId) && isValidId(wordId)
+        && isValidVocab(incoming(), userId, wordId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isOwner(userId) && isValidId(userId) && isValidId(wordId)
+        && isValidVocab(incoming(), userId, wordId)
+        && incoming().ownerId == existing().ownerId
+        && incoming().id == existing().id
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'hindi', 'romanized', 'english', 'partOfSpeech', 'exampleHindi',
+          'exampleEnglish', 'source', 'ease', 'interval', 'reps',
+          'nextReview', 'mastered', 'updatedAt'
+        ]);
+      allow delete: if isOwner(userId) && isValidId(userId) && isValidId(wordId);
+    }
+
+    // ---- Private custom topics ----
+    match /users/{userId}/customTopics/{topicId} {
+      allow get: if isOwner(userId) && isValidId(userId) && isValidId(topicId);
+      allow list: if isOwner(userId) && existing().ownerId == request.auth.uid;
+      allow create: if isOwner(userId) && isValidId(userId) && isValidId(topicId)
+        && isValidCustomTopic(incoming(), userId, topicId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isOwner(userId) && isValidId(userId) && isValidId(topicId)
+        && isValidCustomTopic(incoming(), userId, topicId)
+        && incoming().ownerId == existing().ownerId
+        && incoming().id == existing().id
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'title', 'titleHindi', 'category', 'description', 'scenarioPrompt',
+          'openingMessageHindi', 'openingMessageEnglish', 'level',
+          'estimatedMinutes', 'iconName', 'ringBg', 'accentHex', 'keyVocab', 'updatedAt'
+        ]);
+      allow delete: if isOwner(userId) && isValidId(userId) && isValidId(topicId);
+    }
+
+    // ---- Private saved AI stories ----
+    match /users/{userId}/stories/{storyId} {
+      allow get: if isOwner(userId) && isValidId(userId) && isValidId(storyId);
+      allow list: if isOwner(userId) && existing().ownerId == request.auth.uid;
+      allow create: if isOwner(userId) && isValidId(userId) && isValidId(storyId)
+        && isValidStory(incoming(), userId, storyId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isOwner(userId) && isValidId(userId) && isValidId(storyId)
+        && isValidStory(incoming(), userId, storyId)
+        && incoming().ownerId == existing().ownerId
+        && incoming().id == existing().id
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'titleHindi', 'titleEnglish', 'hindiStory', 'englishTranslation',
+          'comprehensionQuestion', 'wordsUsed', 'updatedAt'
+        ]);
+      allow delete: if isOwner(userId) && isValidId(userId) && isValidId(storyId);
+    }
+  }
+}

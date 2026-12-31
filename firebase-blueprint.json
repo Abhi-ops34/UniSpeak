@@ -1,0 +1,374 @@
+{
+  "entities": {
+    "UserState": {
+      "title": "UserState",
+      "description": "Learner profile, tunnel settings, active tutor, and completed lesson IDs for a single learner.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "profile": {
+          "type": "object",
+          "description": "Learner preferences including B1 level, voice rate, and display toggles."
+        },
+        "tunnel": {
+          "type": "object",
+          "description": "Saved Cloudflare tunnel URL, model name, API format, and sampling settings."
+        },
+        "selectedTutorId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "completedTopicIds": {
+          "type": "array",
+          "description": "Bounded list of completed topic IDs (max 250)."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["ownerId", "profile", "tunnel", "selectedTutorId", "completedTopicIds", "createdAt", "updatedAt"]
+    },
+    "ChatSessionDoc": {
+      "title": "ChatSessionDoc",
+      "description": "Saved Hindi conversation, teaching, or call session including messages, grammar corrections, and optional B1 report.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "topicId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "topicTitle": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "topicCategory": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "tutorId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "mode": {
+          "type": "string",
+          "enum": ["chat", "call", "teaching"]
+        },
+        "startedAt": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "sessionUpdatedAt": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "durationSeconds": {
+          "type": "number"
+        },
+        "wordsPracticed": {
+          "type": "number"
+        },
+        "completed": {
+          "type": "boolean"
+        },
+        "messages": {
+          "type": "array",
+          "description": "Bounded list of session message objects (max 200)."
+        },
+        "report": {
+          "type": "object",
+          "description": "Optional B1 evaluation report object or null."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "ownerId",
+        "id",
+        "topicId",
+        "topicTitle",
+        "topicCategory",
+        "tutorId",
+        "mode",
+        "startedAt",
+        "sessionUpdatedAt",
+        "durationSeconds",
+        "wordsPracticed",
+        "messages",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "VocabWordDoc": {
+      "title": "VocabWordDoc",
+      "description": "Saved Hindi vocabulary word with SM-2 spaced repetition state.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "hindi": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "romanized": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "english": {
+          "type": "string",
+          "maxLength": 400
+        },
+        "partOfSpeech": {
+          "type": "string",
+          "maxLength": 100
+        },
+        "exampleHindi": {
+          "type": "string",
+          "maxLength": 600
+        },
+        "exampleEnglish": {
+          "type": "string",
+          "maxLength": 600
+        },
+        "source": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "addedAt": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "ease": {
+          "type": "number"
+        },
+        "interval": {
+          "type": "number"
+        },
+        "reps": {
+          "type": "number"
+        },
+        "nextReview": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "mastered": {
+          "type": "boolean"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["ownerId", "id", "hindi", "english", "ease", "interval", "reps", "nextReview", "createdAt", "updatedAt"]
+    },
+    "CustomTopicDoc": {
+      "title": "CustomTopicDoc",
+      "description": "User-created custom Hindi conversation or exam scenario.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "titleHindi": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "category": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "description": {
+          "type": "string",
+          "maxLength": 1000
+        },
+        "scenarioPrompt": {
+          "type": "string",
+          "maxLength": 1500
+        },
+        "openingMessageHindi": {
+          "type": "string",
+          "maxLength": 800
+        },
+        "openingMessageEnglish": {
+          "type": "string",
+          "maxLength": 800
+        },
+        "level": {
+          "type": "string",
+          "enum": ["A1", "A2", "B1", "B2"]
+        },
+        "estimatedMinutes": {
+          "type": "number"
+        },
+        "iconName": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "isCustom": {
+          "type": "boolean"
+        },
+        "ringBg": {
+          "type": "string",
+          "maxLength": 32
+        },
+        "accentHex": {
+          "type": "string",
+          "maxLength": 32
+        },
+        "keyVocab": {
+          "type": "array",
+          "description": "Bounded list of target vocab objects (max 30)."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["ownerId", "id", "title", "category", "level", "estimatedMinutes", "createdAt", "updatedAt"]
+    },
+    "SavedStoryDoc": {
+      "title": "SavedStoryDoc",
+      "description": "Saved AI-generated Hindi story using the learner's vocabulary.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "titleHindi": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "titleEnglish": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "hindiStory": {
+          "type": "string",
+          "maxLength": 6000
+        },
+        "englishTranslation": {
+          "type": "string",
+          "maxLength": 6000
+        },
+        "comprehensionQuestion": {
+          "type": "string",
+          "maxLength": 600
+        },
+        "wordsUsed": {
+          "type": "array",
+          "description": "Bounded list of vocabulary strings used in the story (max 30)."
+        },
+        "storyCreatedAt": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["ownerId", "id", "titleHindi", "hindiStory", "createdAt", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}/state/{stateId}": {
+      "schema": { "$ref": "#/entities/UserState" },
+      "description": "Private learner settings, Cloudflare tunnel link, active tutor, and completed topic IDs."
+    },
+    "/users/{userId}/sessions/{sessionId}": {
+      "schema": { "$ref": "#/entities/ChatSessionDoc" },
+      "description": "Private saved Hindi chat, teaching, and voice call sessions."
+    },
+    "/users/{userId}/vocab/{wordId}": {
+      "schema": { "$ref": "#/entities/VocabWordDoc" },
+      "description": "Private saved Hindi vocabulary cards with SM-2 review schedules."
+    },
+    "/users/{userId}/customTopics/{topicId}": {
+      "schema": { "$ref": "#/entities/CustomTopicDoc" },
+      "description": "Private user-created custom Hindi conversation topics."
+    },
+    "/users/{userId}/stories/{storyId}": {
+      "schema": { "$ref": "#/entities/SavedStoryDoc" },
+      "description": "Private saved AI-generated Hindi practice stories."
+    }
+  }
+}

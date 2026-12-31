@@ -24,6 +24,7 @@ import {
   ClipboardList,
   Sparkles,
   Award,
+  RefreshCw,
   X,
 } from 'lucide-react';
 import type {
@@ -106,6 +107,7 @@ export function ActiveConversation({
   const [vocabDrawerOpen, setVocabDrawerOpen] = useState(false);
   const [hintLoading, setHintLoading] = useState(false);
   const [reportLoading, setReportLoading] = useState(false);
+  const [reportError, setReportError] = useState('');
   const [showReportModal, setShowReportModal] = useState(false);
   const [expandedThinking, setExpandedThinking] = useState<Record<string, boolean>>({});
   const [translatingIds, setTranslatingIds] = useState<Record<string, boolean>>({});
@@ -281,6 +283,7 @@ export function ActiveConversation({
       ...extra,
     };
     onUpdateSession(next);
+    sessionRef.current = next;
     return next;
   };
 
@@ -380,10 +383,16 @@ export function ActiveConversation({
 
     const effectiveAnswer = navIntent.answerWithoutCommand || content;
 
+    const isTeachingCheck = profileRef.current.correctionMode === 'teaching';
+    const previousTutorPrompt = [...sessionRef.current.messages]
+      .reverse()
+      .find((m) => m.role === 'assistant')?.content || topic.openingMessageHindi;
+
     const userMsg: ChatMessage = {
       id: `u_${Date.now()}`,
       role: 'user',
       content,
+      correctionLoading: isTeachingCheck,
       timestamp: new Date().toISOString(),
     };
 
@@ -391,6 +400,44 @@ export function ActiveConversation({
     persistMessages(withUser);
     setSending(true);
     isSendingRef.current = true;
+
+    if (isTeachingCheck) {
+      const targetMsgId = userMsg.id;
+      const targetSessionId = sessionRef.current.id;
+      void (async () => {
+        try {
+          const res = await fetch('/api/analyze-turn', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              language: activeLanguage,
+              level: profileRef.current.level || topic.level || 'A1',
+              topicTitle: topic.title,
+              tutorPrompt: previousTutorPrompt,
+              studentText: effectiveAnswer,
+            }),
+          });
+          const data = await res.json().catch(() => ({}));
+          if (sessionRef.current.id !== targetSessionId) return;
+          const patched = sessionRef.current.messages.map((m) =>
+            m.id === targetMsgId
+              ? {
+                  ...m,
+                  correctionLoading: false,
+                  correction: res.ok && data?.correction ? data.correction : m.correction,
+                }
+              : m
+          );
+          persistMessages(patched);
+        } catch {
+          if (sessionRef.current.id !== targetSessionId) return;
+          const patched = sessionRef.current.messages.map((m) =>
+            m.id === targetMsgId ? { ...m, correctionLoading: false } : m
+          );
+          persistMessages(patched);
+        }
+      })();
+    }
 
     try {
       const userTurnCount = withUser.filter((m) => m.role === 'user').length;
@@ -668,34 +715,78 @@ export function ActiveConversation({
     }
   };
 
-  const handleGenerateReport = async () => {
-    setReportLoading(true);
+  const handleGenerateReport = async (forceRefresh = false) => {
     setShowReportModal(true);
+    setReportError('');
     setErrorBanner('');
-    const userTurns = sessionRef.current.messages.filter((m) => m.role === 'user');
-    const totalWords = userTurns.reduce(
-      (sum, m) => sum + m.content.trim().split(/\s+/).filter(Boolean).length,
-      0
+
+    const currentMsgs = sessionRef.current.messages;
+    const userTurns = currentMsgs.filter((m) => m.role === 'user');
+    if (userTurns.length === 0) {
+      setReportLoading(false);
+      setReportError(
+        `Reply at least once in ${langMeta.name} so we can evaluate what you wrote and build a personalized report.`
+      );
+      return;
+    }
+
+    const existingReport = sessionRef.current.report;
+    const isLegacyGenericReport = Boolean(
+      existingReport?.b1LevelCheck?.includes('Session saved to History')
     );
-    const localSummary: SessionReport = {
-      overallSummary: `Great practice on "${topic.title}"! You completed ${userTurns.length} ${langMeta.name} turn${userTurns.length === 1 ? '' : 's'} using ${totalWords} words.`,
-      b1LevelCheck: `Level ${profileRef.current.level} · Session saved to History`,
-      strengths: [
-        `Completed ${userTurns.length} active response${userTurns.length === 1 ? '' : 's'} with ${tutor.name}.`,
-        `Stayed focused on the scenario topic inside the live ${langMeta.name} chat.`,
-      ],
-      focusAreas: [
-        'Review any unfamiliar words by hovering or tapping them to add to Flashcards.',
-      ],
-      suggestedDrills: [
-        'Replay this scenario once more using 2 target vocabulary words from Key Vocab.',
-      ],
-      keyMistakes: [],
-      generatedAt: new Date().toISOString(),
-    };
-    persistMessages(sessionRef.current.messages, { completed: true, report: localSummary });
-    onMarkTopicCompleted(topic.id);
-    setReportLoading(false);
+    const hasNewUserTurnSinceReport = existingReport?.generatedAt
+      ? userTurns.some((m) => Date.parse(m.timestamp) > Date.parse(existingReport.generatedAt))
+      : true;
+
+    if (
+      existingReport &&
+      !isLegacyGenericReport &&
+      !hasNewUserTurnSinceReport &&
+      !forceRefresh
+    ) {
+      return;
+    }
+
+    setReportLoading(true);
+    try {
+      const res = await fetch('/api/report', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          language: activeLanguage,
+          level: profileRef.current.level || topic.level || 'A1',
+          topicTitle: topic.title,
+          topicCategory: topic.category,
+          scenarioPrompt: topic.scenarioPrompt,
+          targetVocab: (topic.keyVocab || [])
+            .map((kv) => `${kv.hindi} (${kv.english})`)
+            .filter(Boolean)
+            .join(', '),
+          messages: currentMsgs.map((m) => ({ role: m.role, content: m.content })),
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data?.report) {
+        throw new Error(
+          data?.error || 'Could not evaluate your conversation report right now. Please try again.'
+        );
+      }
+
+      const nextReport = data.report as SessionReport;
+      persistMessages(sessionRef.current.messages, {
+        completed: true,
+        report: nextReport,
+      });
+      onMarkTopicCompleted(topic.id);
+    } catch (err) {
+      setReportError(
+        err instanceof Error
+          ? err.message
+          : 'Could not evaluate your conversation report right now. Please try again.'
+      );
+    } finally {
+      setReportLoading(false);
+    }
   };
 
   const renderClickableHindi = (text: string, sourceLabel: string) => {
@@ -910,7 +1001,7 @@ export function ActiveConversation({
             </span>
           </button>
           <button
-            onClick={handleGenerateReport}
+            onClick={() => void handleGenerateReport(false)}
             disabled={session.messages.length < 2}
             className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-[#4F46E5] hover:bg-[#4338CA] disabled:opacity-40 text-xs font-semibold text-white whitespace-nowrap"
           >
@@ -1332,7 +1423,7 @@ export function ActiveConversation({
                       ) : (
                         <button
                           type="button"
-                          onClick={handleGenerateReport}
+                          onClick={() => void handleGenerateReport(false)}
                           className="inline-flex items-center gap-1 px-3 py-1 rounded-lg bg-[#4F46E5] hover:bg-[#4338CA] text-white text-[11px] font-semibold"
                         >
                           Finish
@@ -1878,22 +1969,55 @@ export function ActiveConversation({
                   {langMeta.name} Feedback Report ({profile.level})
                 </h3>
               </div>
-              <button
-                onClick={() => setShowReportModal(false)}
-                className="w-8 h-8 rounded-lg flex items-center justify-center text-neutral-500 hover:bg-neutral-100"
-              >
-                <X className="w-5 h-5" />
-              </button>
+              <div className="flex items-center gap-1.5">
+                {session.report && !reportLoading && (
+                  <button
+                    type="button"
+                    onClick={() => void handleGenerateReport(true)}
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-semibold text-neutral-600 hover:bg-neutral-100 transition-colors"
+                    title="Re-analyze all messages in this conversation"
+                  >
+                    <RefreshCw className="w-3.5 h-3.5" />
+                    Refresh
+                  </button>
+                )}
+                <button
+                  onClick={() => setShowReportModal(false)}
+                  className="w-8 h-8 rounded-lg flex items-center justify-center text-neutral-500 hover:bg-neutral-100"
+                >
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
             </div>
             <div className="flex-1 overflow-y-auto px-6 py-5 space-y-5">
               {reportLoading ? (
                 <div className="py-12 flex flex-col items-center gap-3 text-sm text-neutral-600">
                   <Loader2 className="w-6 h-6 animate-spin text-[#4F46E5]" />
-                  <span>Evaluating your {langMeta.name} transcript…</span>
+                  <span>Analyzing every {langMeta.name} message you wrote…</span>
+                </div>
+              ) : reportError ? (
+                <div className="p-4 rounded-2xl bg-rose-50 border border-rose-200 space-y-3">
+                  <div className="flex items-start gap-2.5 text-sm text-rose-900">
+                    <AlertCircle className="w-5 h-5 text-rose-600 shrink-0 mt-0.5" />
+                    <div>
+                      <div className="font-semibold">Could not generate feedback report</div>
+                      <p className="text-xs text-rose-800 mt-1 leading-relaxed">{reportError}</p>
+                    </div>
+                  </div>
+                  <div className="flex justify-end">
+                    <button
+                      type="button"
+                      onClick={() => void handleGenerateReport(true)}
+                      className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-semibold"
+                    >
+                      <RefreshCw className="w-3.5 h-3.5" />
+                      Try Again
+                    </button>
+                  </div>
                 </div>
               ) : session.report ? (
                 <>
-                  <div className="p-4 rounded-2xl bg-[#EEF2FF] border border-[#FECACA]">
+                  <div className="p-4 rounded-2xl bg-[#EEF2FF] border border-indigo-200">
                     <div className="text-xs font-semibold text-[#4F46E5]">
                       Level Check: {session.report.b1LevelCheck}
                     </div>
@@ -1904,7 +2028,7 @@ export function ActiveConversation({
 
                   <div className="grid sm:grid-cols-2 gap-4">
                     <div>
-                      <h4 className="text-xs font-bold text-emerald-700 mb-2">Strengths</h4>
+                      <h4 className="text-xs font-bold text-emerald-700 mb-2">What You Did Well</h4>
                       <ul className="space-y-1.5 text-xs text-neutral-700">
                         {session.report.strengths.map((s, i) => (
                           <li key={i} className="leading-relaxed">• {s}</li>
@@ -1921,25 +2045,42 @@ export function ActiveConversation({
                     </div>
                   </div>
 
-                  {session.report.keyMistakes?.length > 0 && (
+                  {session.report.keyMistakes?.length > 0 ? (
                     <div>
-                      <h4 className="text-xs font-bold text-neutral-800 mb-2">Key Fixes</h4>
-                      <div className="space-y-2">
+                      <h4 className="text-xs font-bold text-neutral-900 mb-2">
+                        Exact Mistakes &amp; Corrections ({session.report.keyMistakes.length})
+                      </h4>
+                      <div className="space-y-2.5">
                         {session.report.keyMistakes.map((km, i) => (
                           <div
                             key={i}
-                            className="p-3 rounded-xl bg-neutral-50 border border-neutral-200 text-xs"
+                            className="p-3.5 rounded-xl bg-neutral-50 border border-neutral-200 text-xs"
                           >
-                            <div className={`text-neutral-500 line-through ${scriptFont}`}>
+                            <div className={`text-rose-700 line-through ${scriptFont}`}>
                               {km.original}
                             </div>
-                            <div className={`text-emerald-700 font-semibold ${scriptFont} mt-0.5`}>
+                            <div className={`text-emerald-700 font-semibold ${scriptFont} mt-1`}>
                               {km.better}
                             </div>
-                            <div className="text-neutral-600 mt-1">{km.why}</div>
+                            <div className="text-neutral-600 mt-1.5 leading-relaxed">{km.why}</div>
                           </div>
                         ))}
                       </div>
+                    </div>
+                  ) : (
+                    <div className="p-3.5 rounded-xl bg-emerald-50 border border-emerald-200 text-xs text-emerald-900">
+                      No grammar or phrasing errors were flagged in your messages for {profile.level}.
+                    </div>
+                  )}
+
+                  {session.report.suggestedDrills?.length > 0 && (
+                    <div>
+                      <h4 className="text-xs font-bold text-indigo-800 mb-2">Recommended Practice Drills</h4>
+                      <ul className="space-y-1.5 text-xs text-neutral-700 bg-neutral-50 border border-neutral-200 rounded-xl p-3.5">
+                        {session.report.suggestedDrills.map((d, i) => (
+                          <li key={i} className="leading-relaxed">• {d}</li>
+                        ))}
+                      </ul>
                     </div>
                   )}
                 </>

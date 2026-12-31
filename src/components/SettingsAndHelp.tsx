@@ -184,6 +184,7 @@ export function SettingsSection({
             <input
               type="text"
               value={profile.name}
+              placeholder="Enter your name"
               onChange={(e) => {
                 const name = e.target.value;
                 const initials = name
@@ -191,7 +192,7 @@ export function SettingsSection({
                   .filter(Boolean)
                   .slice(0, 2)
                   .map((p) => p[0].toUpperCase())
-                  .join('') || 'AB';
+                  .join('');
                 onUpdateProfile({ ...profile, name, initials });
               }}
               className="w-full px-3.5 py-2.5 rounded-xl border border-neutral-200 text-sm focus:outline-none focus:ring-2 focus:ring-[#4F46E5]"

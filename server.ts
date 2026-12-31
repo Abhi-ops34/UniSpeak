@@ -6,9 +6,17 @@ import fs from 'node:fs';
 import dns from 'node:dns/promises';
 import net from 'node:net';
 import { fileURLToPath } from 'node:url';
+import { GoogleGenAI } from '@google/genai';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
+
+const geminiAi = process.env.GEMINI_API_KEY
+  ? new GoogleGenAI({
+      apiKey: process.env.GEMINI_API_KEY,
+      httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
+    })
+  : null;
 
 type ApiFormat = 'auto' | 'ollama-chat' | 'ollama-generate' | 'openai' | 'custom';
 
@@ -1640,6 +1648,339 @@ ${targetHint ? `Focus Rule Hint: ${targetHint}\n` : ''}Student's Hindi Answer: "
     } catch (err) {
       res.status(502).json({
         error: err instanceof Error ? err.message : 'Unable to fetch reply from Momen tutor.',
+      });
+    }
+  });
+
+  // =========================================================================
+  // Personalized Session Feedback Report & Inline Turn Grammar Check (Gemini)
+  // =========================================================================
+  const REPORT_LANG_LABELS: Record<string, string> = {
+    hindi: 'Hindi',
+    french: 'French',
+    spanish: 'Spanish',
+    russian: 'Russian',
+    chinese: 'Mandarin Chinese',
+    german: 'German',
+    japanese: 'Japanese',
+    italian: 'Italian',
+  };
+
+  app.post('/api/report', async (req: Request, res: Response) => {
+    if (!geminiAi) {
+      res.status(500).json({
+        error: 'Feedback evaluation service is not configured. Check GEMINI_API_KEY in Settings > Secrets.',
+      });
+      return;
+    }
+
+    const rawMessages = Array.isArray(req.body?.messages) ? req.body.messages : [];
+    const cleanedMessages: Array<{ role: 'user' | 'assistant'; content: string }> = [];
+    for (const m of rawMessages) {
+      if (m && (m.role === 'user' || m.role === 'assistant') && typeof m.content === 'string') {
+        const text = m.content.trim();
+        if (text) cleanedMessages.push({ role: m.role, content: text });
+      }
+    }
+
+    const studentMessages = cleanedMessages.filter((m) => m.role === 'user');
+    if (studentMessages.length === 0) {
+      res.status(400).json({
+        error: 'Send at least one reply in the conversation before generating a feedback report.',
+      });
+      return;
+    }
+
+    const languageRaw =
+      typeof req.body?.language === 'string' ? req.body.language.trim().toLowerCase() : 'hindi';
+    const langName = REPORT_LANG_LABELS[languageRaw] || 'Hindi';
+    const levelRaw =
+      typeof req.body?.level === 'string' ? req.body.level.trim().toUpperCase() : 'A1';
+    const level = ['A1', 'A2', 'B1', 'B2'].includes(levelRaw) ? levelRaw : 'A1';
+    const topicTitle = asCleanString(req.body?.topicTitle, 200, `${level} ${langName} Practice`);
+    const topicCategory = asCleanString(req.body?.topicCategory, 80, 'Conversation');
+    const scenarioPrompt = asCleanString(req.body?.scenarioPrompt, 600, '');
+    const targetVocab = asCleanString(req.body?.targetVocab, 400, '');
+
+    const transcriptLines = cleanedMessages
+      .slice(-40)
+      .map((m, i) => `${i + 1}. ${m.role === 'user' ? 'STUDENT' : 'TUTOR'}: ${m.content}`)
+      .join('\n');
+
+    const studentAuditList = studentMessages
+      .slice(-20)
+      .map((m, i) => `Student Turn ${i + 1}: "${m.content}"`)
+      .join('\n');
+
+    const systemInstruction = `You are a rigorous, honest ${langName} language evaluator assessing a CEFR ${level} learner.
+Your job is to produce a deeply personalized, accurate Feedback Report based STRICTLY on what the STUDENT actually wrote in the transcript.
+
+CRITICAL EVALUATION RULES:
+1. NO GENERIC PRAISE OR EMPTY REPORTS: Never give cookie-cutter compliments ("stayed focused on the scenario", "review unfamiliar words"). Every single strength, focus area, drill, and correction MUST directly reference real phrases, words, or grammar patterns from the STUDENT turns below.
+2. CATCH EVERY REAL MISTAKE: Carefully inspect EVERY Student Turn verbatim for:
+   - Grammar & agreement errors (gender, plural/number, articles, cases, postpositions/prepositions, verb conjugation/tense/aspect, word order).
+   - Vocabulary, wrong word choice, script/spelling/transliteration mistakes that distort meaning or break grammar.
+   - Unnatural English fallback words mixed in where ${langName} is expected (unless minor natural loanwords like "phone", "train", "metro", "bus", "coffee", "hotel" that native speakers commonly use).
+   - Register/politeness mismatches (tu/vous, Sie/du, है/हैं, です/ます) or off-topic/fragmented replies that fail to answer what the Tutor asked.
+3. VERBATIM QUOTES IN "keyMistakes":
+   - Each entry's "original" MUST copy the exact problematic phrase or sentence from the Student Turn verbatim (never paraphrase or invent text the student didn't write).
+   - "better" MUST show the natural corrected ${langName} sentence preserving the student's intended meaning at CEFR ${level}.
+   - "why" MUST explain the exact grammar, agreement, vocabulary, or phrasing rule in crisp plain English (1–2 sentences).
+   - Include up to 8 highest-impact mistakes. Only return an empty keyMistakes array if EVERY Student Turn is genuinely accurate and natural for CEFR ${level}.
+4. HONEST CEFR LEVEL CHECK: Set "b1LevelCheck" to an accurate verdict relative to target ${level}, such as "Needs ${level} Foundations", "Developing ${level}", "Solid ${level}", or "Ready for Next Level".
+5. SPECIFIC DRILLS: "suggestedDrills" must contain 2–3 concrete mini-exercises using the exact grammar points or vocabulary the student struggled with in this session.`;
+
+    const promptInput = `Target Language: ${langName}
+Target CEFR Level: ${level}
+Lesson Topic: ${topicTitle} (${topicCategory})
+${scenarioPrompt ? `Scenario Goal: ${scenarioPrompt}\n` : ''}${targetVocab ? `Target Vocabulary: ${targetVocab}\n` : ''}
+STUDENT TURNS TO AUDIT WORD-BY-WORD (${studentMessages.length} turns):
+${studentAuditList}
+
+FULL CONVERSATION TRANSCRIPT:
+${transcriptLines}`;
+
+    try {
+      const interaction = await geminiAi.interactions.create({
+        model: 'gemini-helium',
+        system_instruction: systemInstruction,
+        input: promptInput,
+        generation_config: { thinking_level: 'low' },
+        store: false,
+        response_format: {
+          type: 'text',
+          mime_type: 'application/json',
+          schema: {
+            type: 'object',
+            properties: {
+              overallSummary: {
+                type: 'string',
+                description:
+                  '2-3 specific, honest English sentences summarizing performance, referencing actual student quotes/phrases, and naming the main thing to improve.',
+              },
+              b1LevelCheck: {
+                type: 'string',
+                description: `Concise CEFR verdict relative to ${level}, e.g. Developing ${level}, Solid ${level}, or Ready for Next Level.`,
+              },
+              strengths: {
+                type: 'array',
+                items: { type: 'string' },
+                description:
+                  '2-3 specific things the student did well, citing exact phrases or choices they wrote.',
+              },
+              focusAreas: {
+                type: 'array',
+                items: { type: 'string' },
+                description:
+                  '2-4 concrete grammar, vocabulary, agreement, or phrasing areas the student needs to fix based on this transcript.',
+              },
+              suggestedDrills: {
+                type: 'array',
+                items: { type: 'string' },
+                description:
+                  '2-3 specific practice tasks or example sentences directly targeting the errors observed in this chat.',
+              },
+              keyMistakes: {
+                type: 'array',
+                items: {
+                  type: 'object',
+                  properties: {
+                    original: {
+                      type: 'string',
+                      description: 'Exact verbatim quote of what the student wrote that contains an error or sounds unnatural.',
+                    },
+                    better: {
+                      type: 'string',
+                      description: `Natural corrected sentence in ${langName}.`,
+                    },
+                    why: {
+                      type: 'string',
+                      description: 'Clear English explanation of the exact error and rule.',
+                    },
+                  },
+                  required: ['original', 'better', 'why'],
+                },
+                description: 'Specific grammar, vocabulary, agreement, or phrasing mistakes found in the student messages.',
+              },
+            },
+            required: [
+              'overallSummary',
+              'b1LevelCheck',
+              'strengths',
+              'focusAreas',
+              'suggestedDrills',
+              'keyMistakes',
+            ],
+          },
+        },
+      });
+
+      const rawText = interaction.output_text?.trim() || '';
+      const parsed = extractJsonObject(rawText);
+      if (!parsed) {
+        res.status(502).json({
+          error: 'Could not parse the evaluation report returned by AI. Please try again.',
+        });
+        return;
+      }
+
+      const toCleanList = (val: unknown, max = 5): string[] =>
+        Array.isArray(val)
+          ? val
+              .filter((x): x is string => typeof x === 'string' && x.trim().length > 0)
+              .map((x) => x.trim())
+              .slice(0, max)
+          : [];
+
+      const rawMistakes = Array.isArray(parsed.keyMistakes) ? parsed.keyMistakes : [];
+      const seenOriginals = new Set<string>();
+      const keyMistakes = rawMistakes
+        .filter(
+          (km): km is { original: string; better: string; why: string } =>
+            Boolean(km && typeof km === 'object') &&
+            typeof (km as Record<string, unknown>).original === 'string' &&
+            typeof (km as Record<string, unknown>).better === 'string' &&
+            typeof (km as Record<string, unknown>).why === 'string'
+        )
+        .map((km) => ({
+          original: km.original.trim(),
+          better: km.better.trim(),
+          why: km.why.trim(),
+        }))
+        .filter((km) => {
+          if (!km.original || !km.better || km.original === km.better) return false;
+          const k = km.original.toLowerCase();
+          if (seenOriginals.has(k)) return false;
+          seenOriginals.add(k);
+          return true;
+        })
+        .slice(0, 8);
+
+      const report = {
+        overallSummary:
+          typeof parsed.overallSummary === 'string' && parsed.overallSummary.trim()
+            ? parsed.overallSummary.trim()
+            : `Evaluated ${studentMessages.length} ${langName} response(s) for ${topicTitle}.`,
+        b1LevelCheck:
+          typeof parsed.b1LevelCheck === 'string' && parsed.b1LevelCheck.trim()
+            ? parsed.b1LevelCheck.trim()
+            : `Developing ${level}`,
+        strengths: toCleanList(parsed.strengths, 4),
+        focusAreas: toCleanList(parsed.focusAreas, 4),
+        suggestedDrills: toCleanList(parsed.suggestedDrills, 4),
+        keyMistakes,
+        generatedAt: new Date().toISOString(),
+      };
+
+      res.json({ report });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Unable to evaluate session report.';
+      res.status(502).json({ error: msg });
+    }
+  });
+
+  app.post('/api/analyze-turn', async (req: Request, res: Response) => {
+    if (!geminiAi) {
+      res.status(500).json({ error: 'Grammar check service is not configured.' });
+      return;
+    }
+
+    const studentText = asCleanString(req.body?.studentText, 1200);
+    if (!studentText) {
+      res.status(400).json({ error: 'studentText is required.' });
+      return;
+    }
+
+    const languageRaw =
+      typeof req.body?.language === 'string' ? req.body.language.trim().toLowerCase() : 'hindi';
+    const langName = REPORT_LANG_LABELS[languageRaw] || 'Hindi';
+    const levelRaw =
+      typeof req.body?.level === 'string' ? req.body.level.trim().toUpperCase() : 'A1';
+    const level = ['A1', 'A2', 'B1', 'B2'].includes(levelRaw) ? levelRaw : 'A1';
+    const tutorPrompt = asCleanString(req.body?.tutorPrompt, 500, '');
+    const topicTitle = asCleanString(req.body?.topicTitle, 180, `${level} ${langName}`);
+
+    const systemInstruction = `You are a strict, helpful ${langName} CEFR ${level} grammar coach.
+Check the student's single response for genuine ${langName} grammar, agreement, conjugation, postposition/preposition, word-order, or meaning-changing vocabulary errors (and check whether it makes sense in context of the tutor's prompt).
+Keep natural spoken loanwords and minor punctuation/capitalization quirks intact unless grammatically wrong.
+If hasError is true, NEVER use "Natural!" as grammarTag.`;
+
+    const promptInput = `Topic: ${topicTitle}
+${tutorPrompt ? `Tutor's preceding line: "${tutorPrompt}"\n` : ''}Student wrote: "${studentText}"`;
+
+    try {
+      const interaction = await geminiAi.interactions.create({
+        model: 'gemini-helium',
+        system_instruction: systemInstruction,
+        input: promptInput,
+        generation_config: { thinking_level: 'low' },
+        store: false,
+        response_format: {
+          type: 'text',
+          mime_type: 'application/json',
+          schema: {
+            type: 'object',
+            properties: {
+              hasError: { type: 'boolean' },
+              corrected: {
+                type: 'string',
+                description: `Corrected ${langName} sentence (or original sentence if already accurate).`,
+              },
+              romanized: {
+                type: 'string',
+                description: 'Concise pronunciation guide in Latin script.',
+              },
+              englishMeaning: {
+                type: 'string',
+                description: 'Concise English meaning of the corrected sentence.',
+              },
+              explanation: {
+                type: 'string',
+                description: '1-2 crisp English sentences explaining the exact fix or what made it accurate.',
+              },
+              grammarTag: {
+                type: 'string',
+                description:
+                  'Exact category: Gender Agreement | Postpositions | Prepositions | Conjugation | Verb Tense | Word Order | Vocabulary | Natural!',
+              },
+            },
+            required: ['hasError', 'corrected', 'romanized', 'englishMeaning', 'explanation', 'grammarTag'],
+          },
+        },
+      });
+
+      const parsed = extractJsonObject(interaction.output_text?.trim() || '');
+      if (!parsed) {
+        res.status(502).json({ error: 'Unable to parse grammar check response.' });
+        return;
+      }
+
+      const hasError = Boolean(parsed.hasError);
+      const rawTag = typeof parsed.grammarTag === 'string' ? parsed.grammarTag.trim() : '';
+      const grammarTag = !hasError
+        ? 'Natural!'
+        : /^natural!?$/i.test(rawTag) || !rawTag
+          ? 'Grammar Fix'
+          : rawTag;
+
+      res.json({
+        correction: {
+          hasError,
+          corrected:
+            typeof parsed.corrected === 'string' && parsed.corrected.trim()
+              ? parsed.corrected.trim()
+              : studentText,
+          romanized: typeof parsed.romanized === 'string' ? parsed.romanized.trim() : '',
+          englishMeaning:
+            typeof parsed.englishMeaning === 'string' ? parsed.englishMeaning.trim() : '',
+          explanation:
+            typeof parsed.explanation === 'string' ? parsed.explanation.trim() : '',
+          grammarTag,
+        },
+      });
+    } catch (err) {
+      res.status(502).json({
+        error: err instanceof Error ? err.message : 'Unable to analyze turn right now.',
       });
     }
   });

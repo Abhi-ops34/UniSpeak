@@ -21,7 +21,12 @@ import type {
   VocabItem,
 } from './types';
 import { getLanguageMeta, getShortLangPrefix } from './data/languages';
-import { ALL_TUTORS, getTopicsForLanguage, getTutorsForLanguage } from './data/multilangCurriculum';
+import {
+  ALL_INITIAL_VOCAB,
+  ALL_TUTORS,
+  getTopicsForLanguage,
+  getTutorsForLanguage,
+} from './data/multilangCurriculum';
 import { getStructuredQuestionsForTopic } from './data/structuredQuestions';
 import { auth, googleProvider } from './firebase';
 import {
@@ -72,9 +77,7 @@ export default function App() {
   const [authReady, setAuthReady] = useState(false);
   const [syncStatus, setSyncStatus] = useState<CloudSyncStatus>('signed-out');
   const [syncError, setSyncError] = useState<string | null>(null);
-  const [onboardingDismissed, setOnboardingDismissed] = useState<boolean>(() =>
-    storage.isOnboardingDone()
-  );
+  const [onboardingDismissed, setOnboardingDismissed] = useState<boolean>(false);
   const [authModal, setAuthModal] = useState<{
     open: boolean;
     step: 'auth' | 'setup';
@@ -177,6 +180,64 @@ export default function App() {
     [authUser, flushDirtySessions]
   );
 
+  const resetToAnonymousState = useCallback(
+    (options?: { keepOnboardingDismissed?: boolean }) => {
+      const keepOnboarding = Boolean(options?.keepOnboardingDismissed);
+      cloudHydratedRef.current = false;
+      skipNextStateSaveRef.current = false;
+      skipLocalSyncRef.current = true;
+      dirtySessionIdsRef.current.clear();
+
+      if (stateSaveTimerRef.current) {
+        window.clearTimeout(stateSaveTimerRef.current);
+        stateSaveTimerRef.current = null;
+      }
+      if (sessionSaveTimerRef.current) {
+        window.clearTimeout(sessionSaveTimerRef.current);
+        sessionSaveTimerRef.current = null;
+      }
+
+      storage.clearAllData();
+      if (keepOnboarding) {
+        storage.markOnboardingDone();
+      }
+      storage.setStorageOwner('guest');
+      resetCloudSyncCache();
+
+      const blankProfile: LearnerProfile = {
+        ...DEFAULT_PROFILE,
+        name: '',
+        initials: '',
+        onboardingCompleted: false,
+      };
+      latestLocalRef.current = {
+        profile: blankProfile,
+        tunnel: DEFAULT_TUNNEL,
+        selectedTutorId: 'ananya',
+        completedTopicIds: [],
+        sessions: [],
+        vocab: ALL_INITIAL_VOCAB,
+        customTopics: [],
+        stories: [],
+      };
+
+      setProfile(blankProfile);
+      setTunnel(DEFAULT_TUNNEL);
+      setVocab(ALL_INITIAL_VOCAB);
+      setSessions([]);
+      setCustomTopics([]);
+      setCompletedTopicIds([]);
+      setStories([]);
+      setSelectedTutorId('ananya');
+      setActiveSessionId(null);
+      setActiveNav('speak');
+      setSyncStatus('signed-out');
+      setSyncError(null);
+      setOnboardingDismissed(keepOnboarding);
+    },
+    []
+  );
+
   // Subscribe to Firebase Auth state and hydrate or migrate cloud data
   useEffect(() => {
     let active = true;
@@ -186,6 +247,11 @@ export default function App() {
       setAuthReady(true);
 
       if (!user) {
+        const owner = storage.getStorageOwner();
+        if (owner !== 'guest') {
+          resetToAnonymousState({ keepOnboardingDismissed: false });
+          return;
+        }
         cloudHydratedRef.current = false;
         dirtySessionIdsRef.current.clear();
         if (stateSaveTimerRef.current) {
@@ -201,6 +267,12 @@ export default function App() {
         setSyncError(null);
         return;
       }
+
+      const prevOwner = storage.getStorageOwner();
+      if (prevOwner && prevOwner !== 'guest' && prevOwner !== user.uid) {
+        resetToAnonymousState({ keepOnboardingDismissed: false });
+      }
+      storage.setStorageOwner(user.uid);
 
       if (!user.emailVerified) {
         cloudHydratedRef.current = false;
@@ -268,7 +340,7 @@ export default function App() {
       if (stateSaveTimerRef.current) window.clearTimeout(stateSaveTimerRef.current);
       if (sessionSaveTimerRef.current) window.clearTimeout(sessionSaveTimerRef.current);
     };
-  }, []);
+  }, [resetToAnonymousState]);
 
   // Debounced sync of learner state (profile, tunnel, selectedTutorId, completedTopicIds)
   useEffect(() => {
@@ -311,8 +383,11 @@ export default function App() {
       await signOut(auth);
     } catch (err) {
       console.error('Sign-out failed:', err);
+    } finally {
+      setAuthUser(null);
+      resetToAnonymousState({ keepOnboardingDismissed: false });
     }
-  }, [authUser, flushDirtySessions]);
+  }, [authUser, flushDirtySessions, resetToAnonymousState]);
 
   const handleDeleteAccountAndData = useCallback(
     async (passwordForReauth?: string) => {
@@ -399,42 +474,25 @@ export default function App() {
       }
 
       // Wipe all local storage and reset app state to a clean slate
-      skipLocalSyncRef.current = true;
-      storage.clearAllData();
-      resetCloudSyncCache();
       setAuthUser(null);
-      setProfile({
-        ...DEFAULT_PROFILE,
-        name: '',
-        initials: 'LN',
-        onboardingCompleted: false,
-      });
-      setTunnel(DEFAULT_TUNNEL);
-      setVocab([]);
-      setSessions([]);
-      setCustomTopics([]);
-      setCompletedTopicIds([]);
-      setStories([]);
-      setSelectedTutorId('ananya');
-      setActiveSessionId(null);
-      setActiveNav('speak');
-      setSyncStatus('signed-out');
-      setSyncError(null);
-      setOnboardingDismissed(false);
+      resetToAnonymousState({ keepOnboardingDismissed: false });
     },
-    []
+    [resetToAnonymousState]
   );
 
   const handleCompleteSetup = useCallback(
     (selection: SetupSelection) => {
-      const cleanName = selection.name.trim() || 'Learner';
-      const initials =
-        cleanName
-          .split(/\s+/)
-          .filter(Boolean)
-          .slice(0, 2)
-          .map((p) => p[0].toUpperCase())
-          .join('') || 'LN';
+      const cleanName = selection.name.trim();
+      const initials = cleanName
+        ? cleanName
+            .split(/\s+/)
+            .filter(Boolean)
+            .slice(0, 2)
+            .map((p) => p[0].toUpperCase())
+            .join('')
+        : '';
+
+      storage.setStorageOwner(authUser ? authUser.uid : 'guest');
 
       setProfile((prev) => ({
         ...prev,
@@ -741,10 +799,17 @@ export default function App() {
     ? ALL_TUTORS.find((t) => t.id === activeSession.tutorId) || selectedTutor
     : selectedTutor;
 
-  const showInitialOnboarding =
-    authReady && !onboardingDismissed && !profile.onboardingCompleted;
+  const awaitingInitialCloudSync = Boolean(
+    authUser?.emailVerified && !cloudHydratedRef.current && syncStatus === 'loading'
+  );
 
-  if (!authReady) {
+  const showInitialOnboarding =
+    authReady &&
+    !awaitingInitialCloudSync &&
+    !onboardingDismissed &&
+    (!authUser || !profile.onboardingCompleted);
+
+  if (!authReady || awaitingInitialCloudSync) {
     return (
       <div className="min-h-screen bg-[#0F172A] flex items-center justify-center">
         <div className="flex flex-col items-center gap-3 text-slate-300">
@@ -764,7 +829,7 @@ export default function App() {
       <AuthOnboarding
         mode="fullscreen"
         initialStep="auth"
-        initialAuthTab="signup"
+        initialAuthTab="login"
         profile={profile}
         authUser={authUser}
         onCompleteSetup={handleCompleteSetup}

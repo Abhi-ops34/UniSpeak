@@ -439,12 +439,12 @@ export function Sidebar({
                   />
                 ) : (
                   <div className="w-7 h-7 rounded-full bg-slate-700 text-slate-100 text-[11px] font-semibold flex items-center justify-center shrink-0">
-                    {profile.initials || 'AB'}
+                    {profile.initials || 'U'}
                   </div>
                 )}
                 {!collapsed && (
                   <span className="text-[12px] font-medium text-slate-200 truncate flex-1">
-                    {authUser.displayName || profile.name}
+                    {authUser.displayName || profile.name || 'Learner'}
                   </span>
                 )}
               </button>
@@ -479,11 +479,11 @@ export function Sidebar({
               } py-1 hover:opacity-85 transition-opacity text-left`}
             >
               <div className="w-7 h-7 rounded-full bg-slate-700 text-slate-100 text-[11px] font-semibold flex items-center justify-center shrink-0">
-                {profile.initials || 'AB'}
+                {profile.initials || 'G'}
               </div>
               {!collapsed && (
                 <span className="text-[12px] font-medium text-slate-300 truncate flex-1">
-                  {profile.name}
+                  {profile.name || 'Guest'}
                 </span>
               )}
             </button>

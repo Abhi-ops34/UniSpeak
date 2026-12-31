@@ -205,7 +205,7 @@ function getFriendlyAuthError(err: unknown): { message: string; setupHint?: stri
       return {
         message: 'Email & password sign-in is not turned on yet for this project.',
         setupHint:
-          'You can sign in right away with Continue with Google or Continue as Guest. To turn on email/password later, open Firebase Console → Authentication → Sign-in method → enable Email/Password.',
+          'You can sign in right away with Continue with Google. To turn on email/password later, open Firebase Console → Authentication → Sign-in method → enable Email/Password.',
       };
     case 'auth/email-already-in-use':
       return { message: 'An account with that email already exists. Try switching to Log In.' };
@@ -238,11 +238,18 @@ export function AuthOnboarding({
   onExistingUserSignedIn,
   onClose,
 }: AuthOnboardingProps) {
-  const startStep: OnboardingStep = initialStep === 'setup' ? 'language' : 'auth';
+  const startStep: OnboardingStep =
+    initialStep === 'setup' || Boolean(authUser) ? 'language' : 'auth';
   const [step, setStep] = useState<OnboardingStep>(startStep);
   const [authTab, setAuthTab] = useState<'signup' | 'login'>(initialAuthTab);
+
+  useEffect(() => {
+    if (authUser && step === 'auth' && !(mode === 'modal' && authTab === 'login')) {
+      setStep('language');
+    }
+  }, [authUser, step, mode, authTab]);
   const [fullName, setFullName] = useState(
-    authUser?.displayName || (profile.name !== 'Abhi Bhat' ? profile.name : '')
+    authUser?.displayName || profile.name || ''
   );
   const [email, setEmail] = useState(authUser?.email || '');
   const [password, setPassword] = useState('');
@@ -417,16 +424,22 @@ export function AuthOnboarding({
     try {
       if (authTab === 'signup') {
         const cred = await createUserWithEmailAndPassword(auth, cleanEmail, password);
-        await updateProfile(cred.user, { displayName: fullName.trim() });
-        try {
-          await sendEmailVerification(cred.user);
-          setInfoNotice(
-            'Account created! A verification link was sent to your email for cross-device cloud sync.'
-          );
-        } catch {
-          // Non-fatal if verification email fails to dispatch
-        }
+        const cleanName = fullName.trim();
+        setInfoNotice(
+          'Account created! Choose your language, level, and practice plan below.'
+        );
         setStep('language');
+        // Run profile displayName update and verification email asynchronously so they never block setup
+        if (cleanName) {
+          void updateProfile(cred.user, { displayName: cleanName }).catch(() => {});
+        }
+        void sendEmailVerification(cred.user)
+          .then(() => {
+            setInfoNotice(
+              'Account created! A verification link was sent to your email for cross-device cloud sync.'
+            );
+          })
+          .catch(() => {});
       } else {
         await signInWithEmailAndPassword(auth, cleanEmail, password);
         if (mode === 'modal') {
@@ -470,7 +483,7 @@ export function AuthOnboarding({
   const handleFinishSetup = (startFirstLesson: boolean) => {
     stopSpeaking();
     onCompleteSetup({
-      name: fullName.trim() || authUser?.displayName || profile.name || 'Learner',
+      name: fullName.trim() || authUser?.displayName || profile.name || '',
       language: selectedLang,
       level: selectedLevel,
       goal: selectedGoal,
@@ -729,9 +742,9 @@ export function AuthOnboarding({
               {wizardSteps.map((s, idx) => {
                 const isCurrent = step === s.id;
                 const canClick =
-                  s.id === 'auth' ||
-                  s.id === 'language' ||
-                  (s.id === 'level' && step !== 'auth') ||
+                  (s.id === 'auth' && !authUser) ||
+                  (s.id === 'language' && step !== 'auth') ||
+                  (s.id === 'level' && (step === 'level' || step === 'plan')) ||
                   (s.id === 'plan' && step === 'plan');
                 return (
                   <div key={s.id} className="flex items-center gap-2">
@@ -981,14 +994,7 @@ export function AuthOnboarding({
                 </button>
               </form>
 
-              <div className="pt-2 border-t border-slate-100 flex flex-col sm:flex-row items-center justify-between gap-2 text-[12.5px]">
-                <button
-                  type="button"
-                  onClick={() => setStep('language')}
-                  className="font-semibold text-slate-600 hover:text-[#4F46E5] transition-colors"
-                >
-                  Continue without an account →
-                </button>
+              <div className="pt-2 border-t border-slate-100 flex items-center justify-center text-[12.5px]">
                 <button
                   type="button"
                   onClick={() => {
@@ -996,7 +1002,7 @@ export function AuthOnboarding({
                     setAuthError(null);
                     setAuthHint(null);
                   }}
-                  className="text-slate-500 hover:text-slate-800"
+                  className="font-medium text-slate-600 hover:text-slate-900"
                 >
                   {authTab === 'signup' ? 'Already have an account? Log in' : 'New here? Sign up'}
                 </button>

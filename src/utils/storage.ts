@@ -7,7 +7,6 @@ import type {
   TopicItem,
   SavedStory,
 } from '../types';
-import { INITIAL_SESSIONS } from '../data/curriculum';
 import { ALL_INITIAL_VOCAB, getTopicsForLanguage } from '../data/multilangCurriculum';
 
 const KEYS = {
@@ -21,6 +20,7 @@ const KEYS = {
   selectedTutorId: 'linguaspeak_a1b2_tutor_v1',
   streak: 'linguaspeak_a1b2_streak_v1',
   onboardingDone: 'linguaspeak_a1b2_onboarding_done_v1',
+  owner: 'unispeak_storage_owner_v1',
 };
 
 export const DEFAULT_TUNNEL_URL = 'https://louis-stopping-lou-returns.trycloudflare.com';
@@ -37,16 +37,16 @@ export const DEFAULT_LANGUAGE_LEVELS: Partial<Record<LanguageId, LearnerProfile[
 };
 
 export const DEFAULT_PROFILE: LearnerProfile = {
-  name: 'Abhi Bhat',
-  initials: 'AB',
+  name: '',
+  initials: '',
   translationLanguage: 'English (American)',
   activeLanguage: 'hindi',
-  level: 'B1',
+  level: 'A1',
   languageLevels: { ...DEFAULT_LANGUAGE_LEVELS },
   languageTutors: { hindi: 'ananya' },
-  goal: 'Exams / Study',
-  frequency: 'Daily (5-7 days/week)',
-  sessionLength: '30 mins or more',
+  goal: 'Travel',
+  frequency: 'Every other day',
+  sessionLength: '15 mins',
   flashcardOrder: 'due-first',
   showTransliteration: true,
   showTranslationsUnderHindi: false,
@@ -88,9 +88,13 @@ function writeJson<T>(key: string, value: T): void {
 export const storage = {
   loadProfile: (): LearnerProfile => {
     const saved = readJson<Partial<LearnerProfile>>(KEYS.profile, {});
+    const safeName = typeof saved.name === 'string' ? saved.name : '';
+    const safeInitials = typeof saved.initials === 'string' ? saved.initials : '';
     const merged: LearnerProfile = {
       ...DEFAULT_PROFILE,
       ...saved,
+      name: safeName,
+      initials: safeInitials,
       activeLanguage: saved.activeLanguage || 'hindi',
       languageLevels: {
         ...DEFAULT_LANGUAGE_LEVELS,
@@ -144,13 +148,13 @@ export const storage = {
   loadVocab: (): VocabItem[] => readJson<VocabItem[]>(KEYS.vocab, ALL_INITIAL_VOCAB),
   saveVocab: (vocab: VocabItem[]) => writeJson(KEYS.vocab, vocab),
 
-  loadSessions: (): ChatSession[] => readJson<ChatSession[]>(KEYS.sessions, INITIAL_SESSIONS),
+  loadSessions: (): ChatSession[] => readJson<ChatSession[]>(KEYS.sessions, []),
   saveSessions: (sessions: ChatSession[]) => writeJson(KEYS.sessions, sessions),
 
   loadCustomTopics: (): TopicItem[] => readJson<TopicItem[]>(KEYS.customTopics, []),
   saveCustomTopics: (topics: TopicItem[]) => writeJson(KEYS.customTopics, topics),
 
-  loadCompletedTopicIds: (): string[] => readJson<string[]>(KEYS.completedTopicIds, ['animal-rescue']),
+  loadCompletedTopicIds: (): string[] => readJson<string[]>(KEYS.completedTopicIds, []),
   saveCompletedTopicIds: (ids: string[]) => writeJson(KEYS.completedTopicIds, ids),
 
   loadStories: (): SavedStory[] => readJson<SavedStory[]>(KEYS.stories, []),
@@ -158,6 +162,21 @@ export const storage = {
 
   loadTutorId: (): string => readJson<string>(KEYS.selectedTutorId, 'ananya'),
   saveTutorId: (id: string) => writeJson(KEYS.selectedTutorId, id),
+
+  getStorageOwner: (): string | null => {
+    try {
+      return localStorage.getItem(KEYS.owner);
+    } catch {
+      return null;
+    }
+  },
+  setStorageOwner: (owner: string): void => {
+    try {
+      localStorage.setItem(KEYS.owner, owner);
+    } catch {
+      // Ignore storage errors
+    }
+  },
 
   isOnboardingDone: (): boolean => {
     try {

@@ -444,7 +444,7 @@ export function Sidebar({
                 )}
                 {!collapsed && (
                   <span className="text-[12px] font-medium text-slate-200 truncate flex-1">
-                    {profile.name || authUser.displayName || 'Learner'}
+                    {authUser.displayName || profile.name || 'Learner'}
                   </span>
                 )}
               </button>

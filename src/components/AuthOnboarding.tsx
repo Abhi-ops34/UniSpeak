@@ -378,6 +378,18 @@ export function AuthOnboarding({
       if (cred.user.displayName && !fullName.trim()) {
         setFullName(cred.user.displayName);
       }
+      if (!profile.name && fullName.trim()) {
+        onCompleteSetup({
+          name: fullName.trim(),
+          language: selectedLang,
+          level: selectedLevel,
+          goal: selectedGoal,
+          frequency: selectedFrequency,
+          sessionLength: selectedLength,
+          tutorId: selectedTutorId,
+        });
+        return;
+      }
       if (mode === 'modal' && authTab === 'login') {
         onExistingUserSignedIn?.();
         onClose?.();
@@ -867,6 +879,36 @@ export function AuthOnboarding({
                 </svg>
                 <span>{authTab === 'signup' ? 'Sign up with Google' : 'Log in with Google'}</span>
               </button>
+
+              <label className="block space-y-1">
+                <span className="text-[12px] font-semibold text-slate-700">What should we call you?</span>
+                <div className="relative">
+                  <UserIcon className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                  <input
+                    type="text"
+                    value={fullName}
+                    onChange={(e) => setFullName(e.target.value)}
+                    placeholder="Enter your name"
+                    autoComplete="name"
+                    className="w-full pl-9 pr-3 py-2.5 rounded-xl border border-slate-200 bg-slate-50/50 focus:bg-white text-[14px] text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#4F46E5]"
+                  />
+                </div>
+              </label>
+
+              <label className="block space-y-1">
+                <span className="text-[12px] font-semibold text-slate-700">What should we call you?</span>
+                <div className="relative">
+                  <UserIcon className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                  <input
+                    type="text"
+                    value={fullName}
+                    onChange={(e) => setFullName(e.target.value)}
+                    placeholder="Enter your name"
+                    autoComplete="name"
+                    className="w-full pl-9 pr-3 py-2.5 rounded-xl border border-slate-200 bg-slate-50/50 focus:bg-white text-[14px] text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#4F46E5]"
+                  />
+                </div>
+              </label>
 
               <div className="flex items-center gap-3 text-[11.5px] text-slate-400">
                 <div className="flex-1 h-px bg-slate-200" />

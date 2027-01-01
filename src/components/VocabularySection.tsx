@@ -140,14 +140,10 @@ export function VocabularySection({
     setStoryLoading(true);
     setStoryError('');
     try {
-      const res = await fetch('/api/kaggle/analyze', {
+      const res = await fetch('/api/story', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          tunnelUrl: tunnel.url,
-          model: tunnel.model,
-          apiFormat: tunnel.apiFormat,
-          task: 'story',
           language: activeLanguage,
           level: profile.level,
           text: wordsToUse.join(', '),
@@ -495,7 +491,7 @@ export function VocabularySection({
                 Generate a Custom {profile.level} {langMeta.name} Story
               </h2>
               <p className="text-xs text-neutral-500 mt-0.5">
-                Pick saved words from your notebook and {tunnel.model} weaves them into a readable {langMeta.name} short story.
+                Pick saved words from your notebook and UniSpeak weaves them into a readable {langMeta.name} short story.
               </p>
             </div>
 

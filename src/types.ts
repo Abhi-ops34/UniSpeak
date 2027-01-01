@@ -124,9 +124,38 @@ export interface ChatMessage {
   endpointUsed?: string;
 }
 
+export type CefrConfidence = 'low' | 'medium' | 'high';
+export type CefrSublevel = 'Low' | 'Mid' | 'High';
+
+export interface CefrDimensionScore {
+  level: CefrLevel;
+  note: string;
+}
+
+export interface CefrAssessment {
+  level: CefrLevel;
+  sublevel: CefrSublevel;
+  confidence: CefrConfidence;
+  recommendation: 'stay' | 'move-up' | 'move-down';
+  recommendedLevel: CefrLevel;
+  rationale: string;
+  nextSteps: string[];
+  dimensions: {
+    grammar: CefrDimensionScore;
+    vocabulary: CefrDimensionScore;
+    fluency: CefrDimensionScore;
+    comprehension: CefrDimensionScore;
+  };
+  basedOnTurns: number;
+  basedOnWords: number;
+  basedOnSessions: number;
+  assessedAt: string;
+}
+
 export interface SessionReport {
   overallSummary: string;
   b1LevelCheck: string;
+  assessedLevel?: CefrLevel;
   strengths: string[];
   focusAreas: string[];
   suggestedDrills: string[];
@@ -209,6 +238,7 @@ export interface LearnerProfile {
   initials: string;
   activeLanguage?: LanguageId;
   languageLevels?: Partial<Record<LanguageId, CefrLevel>>;
+  assessedCefrLevels?: Partial<Record<LanguageId, CefrAssessment>>;
   languageTutors?: Partial<Record<LanguageId, string>>;
   translationLanguage: string;
   level: CefrLevel;

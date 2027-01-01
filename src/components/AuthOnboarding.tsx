@@ -249,7 +249,7 @@ export function AuthOnboarding({
     }
   }, [authUser, step, mode, authTab]);
   const [fullName, setFullName] = useState(
-    authUser?.displayName || profile.name || ''
+    profile.name || authUser?.displayName || ''
   );
   const [email, setEmail] = useState(authUser?.email || '');
   const [password, setPassword] = useState('');
@@ -378,18 +378,6 @@ export function AuthOnboarding({
       if (cred.user.displayName && !fullName.trim()) {
         setFullName(cred.user.displayName);
       }
-      if (!profile.name && fullName.trim()) {
-        onCompleteSetup({
-          name: fullName.trim(),
-          language: selectedLang,
-          level: selectedLevel,
-          goal: selectedGoal,
-          frequency: selectedFrequency,
-          sessionLength: selectedLength,
-          tutorId: selectedTutorId,
-        });
-        return;
-      }
       if (mode === 'modal' && authTab === 'login') {
         onExistingUserSignedIn?.();
         onClose?.();
@@ -495,7 +483,7 @@ export function AuthOnboarding({
   const handleFinishSetup = (startFirstLesson: boolean) => {
     stopSpeaking();
     onCompleteSetup({
-      name: fullName.trim() || authUser?.displayName || profile.name || '',
+      name: fullName.trim() || profile.name || authUser?.displayName || '',
       language: selectedLang,
       level: selectedLevel,
       goal: selectedGoal,

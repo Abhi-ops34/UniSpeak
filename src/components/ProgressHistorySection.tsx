@@ -4,18 +4,32 @@ import {
   MessageSquare,
   CheckCircle2,
   Clock,
-  BookOpen,
   Award,
   AlertTriangle,
-  ArrowUpRight,
+  Loader2,
+  RefreshCw,
+  TrendingUp,
+  TrendingDown,
+  Target,
+  Sparkles,
 } from 'lucide-react';
-import type { ChatSession, LearnerProfile, TopicItem, TutorPersona, VocabItem } from '../types';
-import { getLanguageMeta } from '../data/languages';
+import type {
+  CefrAssessment,
+  CefrLevel,
+  ChatSession,
+  LanguageId,
+  LearnerProfile,
+  TopicItem,
+  TutorPersona,
+  VocabItem,
+} from '../types';
+import { CEFR_ORDER, CEFR_PROFILES, getLanguageMeta } from '../data/languages';
 import { TutorAvatar } from './Icons';
 
 interface HistorySectionProps {
   sessions: ChatSession[];
   tutors: TutorPersona[];
+  profile?: LearnerProfile;
   onOpenSession: (session: ChatSession) => void;
   onDeleteSession: (id: string) => void;
 }
@@ -23,24 +37,28 @@ interface HistorySectionProps {
 export function HistorySection({
   sessions,
   tutors,
+  profile,
   onOpenSession,
   onDeleteSession,
 }: HistorySectionProps) {
+  const langMeta = getLanguageMeta(profile?.activeLanguage || 'hindi');
+  const activeLevel = profile?.level || 'A1';
+
   return (
     <div className="max-w-4xl mx-auto px-4 sm:px-8 py-7 space-y-6">
       <div>
         <h1 className="text-2xl font-bold text-neutral-900">Conversation History</h1>
         <p className="text-sm text-neutral-500 mt-0.5 tabular-nums">
-          {sessions.length} saved conversations — reopen any chat to review feedback or continue speaking
+          {sessions.length} saved {langMeta.name} conversations — reopen any chat to review feedback or continue speaking
         </p>
       </div>
 
       {sessions.length === 0 ? (
         <div className="bg-white rounded-2xl border border-neutral-200 p-10 text-center">
           <MessageSquare className="w-8 h-8 text-neutral-300 mx-auto mb-2" />
-          <p className="text-sm font-medium text-neutral-800">No conversations yet</p>
+          <p className="text-sm font-medium text-neutral-800">No {langMeta.name} conversations yet</p>
           <p className="text-xs text-neutral-500 mt-1">
-            Head to Speak and start a café roleplay or B1 exam practice!
+            Head to Speak and start a {langMeta.name} {activeLevel} roleplay or lesson!
           </p>
         </div>
       ) : (
@@ -52,6 +70,7 @@ export function HistorySection({
               day: 'numeric',
               year: 'numeric',
             });
+            const assessed = s.report?.assessedLevel;
             return (
               <div
                 key={s.id}
@@ -66,9 +85,22 @@ export function HistorySection({
                     <h3 className="text-[15px] font-bold text-neutral-900 mt-0.5 truncate">
                       {s.topicTitle}
                     </h3>
-                    <div className="text-xs text-neutral-600 mt-1">
-                      {s.messages.length} turns · {s.wordsPracticed} words spoken
-                      {s.report ? ` · Report: ${s.report.b1LevelCheck}` : ''}
+                    <div className="text-xs text-neutral-600 mt-1 flex flex-wrap items-center gap-x-1.5 gap-y-1">
+                      <span>
+                        {s.messages.length} turns · {s.wordsPracticed} words spoken
+                      </span>
+                      {s.report && <span>· Report: {s.report.b1LevelCheck}</span>}
+                      {assessed && (
+                        <span
+                          className="px-1.5 py-0.5 rounded text-[10px] font-bold"
+                          style={{
+                            backgroundColor: CEFR_PROFILES[assessed].badgeBg,
+                            color: CEFR_PROFILES[assessed].badgeText,
+                          }}
+                        >
+                          Assessed {assessed}
+                        </span>
+                      )}
                     </div>
                   </div>
                 </div>
@@ -103,18 +135,23 @@ interface ProgressSectionProps {
   completedTopicIds: string[];
   profile: LearnerProfile;
   onOpenSession?: (session: ChatSession) => void;
+  onSaveAssessment?: (lang: LanguageId, assessment: CefrAssessment) => void;
+  onSelectLevel?: (level: CefrLevel) => void;
+  onGoToSpeak?: () => void;
 }
 
-interface HighlightedMistake {
-  id: string;
-  sessionId: string;
-  session: ChatSession;
-  topicTitle: string;
-  topicCategory: string;
-  grammarTag: string;
-  original: string;
-  corrected: string;
-  explanation: string;
+function normalizeTextForDedup(s: string): string {
+  return s.trim().toLowerCase().replace(/[\s.,!?;:।"'“”‘’]+/g, ' ');
+}
+
+function isSameDayLocal(iso: string, refDate: Date): boolean {
+  const parsed = new Date(iso);
+  if (Number.isNaN(parsed.getTime())) return false;
+  return (
+    parsed.getFullYear() === refDate.getFullYear() &&
+    parsed.getMonth() === refDate.getMonth() &&
+    parsed.getDate() === refDate.getDate()
+  );
 }
 
 export function ProgressSection({
@@ -124,16 +161,69 @@ export function ProgressSection({
   completedTopicIds,
   profile,
   onOpenSession,
+  onSaveAssessment,
+  onSelectLevel,
+  onGoToSpeak,
 }: ProgressSectionProps) {
-  const [selectedTag, setSelectedTag] = useState<string | null>(null);
-  const [selectedCategory, setSelectedCategory] = useState<string | null>(null);
   const [highlightMistakes, setHighlightMistakes] = useState(true);
+  const [showDimensionDetails, setShowDimensionDetails] = useState(false);
+  const [assessLoading, setAssessLoading] = useState(false);
+  const [assessError, setAssessError] = useState('');
+
+  const activeLanguage: LanguageId = profile.activeLanguage || 'hindi';
+  const langMeta = getLanguageMeta(activeLanguage);
+  const assessment = profile.assessedCefrLevels?.[activeLanguage] || null;
+
+  const topicLevelMap = useMemo(() => {
+    const map = new Map<string, CefrLevel>();
+    for (const t of topics) map.set(t.id, t.level);
+    return map;
+  }, [topics]);
+
+  const totalUserTurns = useMemo(
+    () =>
+      sessions.reduce(
+        (sum, s) =>
+          sum +
+          s.messages.filter((m) => m.role === 'user' && m.content.trim().length > 0).length,
+        0
+      ),
+    [sessions]
+  );
+
+  const totalUserWords = useMemo(
+    () =>
+      sessions.reduce(
+        (sum, s) =>
+          sum +
+          s.messages
+            .filter((m) => m.role === 'user')
+            .reduce(
+              (acc, m) => acc + m.content.trim().split(/\s+/).filter(Boolean).length,
+              0
+            ),
+        0
+      ),
+    [sessions]
+  );
 
   const totalMinutes = Math.round(
     sessions.reduce((sum, s) => sum + s.durationSeconds, 0) / 60
   );
-  const totalWords = sessions.reduce((sum, s) => sum + s.wordsPracticed, 0);
+  const todayMinutes = useMemo(() => {
+    const now = new Date();
+    const secs = sessions
+      .filter((s) => isSameDayLocal(s.updatedAt || s.startedAt, now))
+      .reduce((sum, s) => sum + s.durationSeconds, 0);
+    return Math.round(secs / 60);
+  }, [sessions]);
+
+  const completedInLang = useMemo(
+    () => topics.filter((t) => completedTopicIds.includes(t.id)).length,
+    [topics, completedTopicIds]
+  );
   const masteredVocab = vocab.filter((v) => v.mastered).length;
+
   const targetMinutes =
     profile.sessionLength === '5 mins'
       ? 5
@@ -142,100 +232,208 @@ export function ProgressSection({
         : profile.sessionLength === '15 mins'
           ? 15
           : 30;
-  const goalPct = Math.min(100, Math.round((totalMinutes / targetMinutes) * 100));
+  const goalPct = Math.min(100, Math.round((todayMinutes / targetMinutes) * 100));
 
-  const { allMistakes, naturalTurnsCount } = useMemo(() => {
-    const items: HighlightedMistake[] = [];
-    const seenKeys = new Set<string>();
+  const { mistakeCount, naturalTurnsCount, topGrammarTag } = useMemo(() => {
+    let mistakes = 0;
     let natural = 0;
+    const tagCounts = new Map<string, number>();
 
     for (const s of sessions) {
+      const reportMistakeNorms = (s.report?.keyMistakes || []).map((km) =>
+        normalizeTextForDedup(km.original)
+      );
+      const inlineFlaggedNorms: string[] = [];
+
       for (const m of s.messages) {
         if (m.role !== 'user') continue;
-        if (m.correction && !m.correction.hasError) {
-          natural += 1;
-        } else if (m.correction && m.correction.hasError) {
-          const key = `${s.id}::${m.content.trim()}`;
-          if (!seenKeys.has(key)) {
-            seenKeys.add(key);
-            items.push({
-              id: m.id,
-              sessionId: s.id,
-              session: s,
-              topicTitle: s.topicTitle,
-              topicCategory: s.topicCategory,
-              grammarTag: m.correction.grammarTag || 'Grammar',
-              original: m.content,
-              corrected: m.correction.corrected,
-              explanation: m.correction.explanation,
-            });
+        const normMsg = normalizeTextForDedup(m.content);
+        if (!normMsg) continue;
+
+        if (m.correction && m.correction.hasError) {
+          inlineFlaggedNorms.push(normMsg);
+          mistakes += 1;
+          const tag = m.correction.grammarTag || 'Grammar';
+          tagCounts.set(tag, (tagCounts.get(tag) || 0) + 1);
+        } else if (m.correction && !m.correction.hasError) {
+          const contradictedByReport = reportMistakeNorms.some(
+            (rm) => rm && (rm === normMsg || normMsg.includes(rm) || rm.includes(normMsg))
+          );
+          if (!contradictedByReport) {
+            natural += 1;
           }
         }
       }
+
       if (s.report?.keyMistakes?.length) {
-        s.report.keyMistakes.forEach((km, idx) => {
-          const key = `${s.id}::${km.original.trim()}`;
-          if (!seenKeys.has(key)) {
-            seenKeys.add(key);
-            items.push({
-              id: `${s.id}_rep_${idx}`,
-              sessionId: s.id,
-              session: s,
-              topicTitle: s.topicTitle,
-              topicCategory: s.topicCategory,
-              grammarTag: 'Session Report',
-              original: km.original,
-              corrected: km.better,
-              explanation: km.why,
-            });
+        const seenReportNorms = new Set<string>();
+        s.report.keyMistakes.forEach((km) => {
+          const normKm = normalizeTextForDedup(km.original);
+          if (!normKm || seenReportNorms.has(normKm)) return;
+          seenReportNorms.add(normKm);
+
+          const alreadyFlaggedInline = inlineFlaggedNorms.some(
+            (inl) => inl === normKm || inl.includes(normKm) || normKm.includes(inl)
+          );
+          if (!alreadyFlaggedInline) {
+            mistakes += 1;
+            tagCounts.set('Session Report', (tagCounts.get('Session Report') || 0) + 1);
           }
         });
       }
     }
 
-    return { allMistakes: items, naturalTurnsCount: natural };
+    let topTag = 'Grammar';
+    let topVal = 0;
+    tagCounts.forEach((val, key) => {
+      if (val > topVal) {
+        topVal = val;
+        topTag = key;
+      }
+    });
+
+    return { mistakeCount: mistakes, naturalTurnsCount: natural, topGrammarTag: topTag };
   }, [sessions]);
 
-  const totalCheckedTurns = naturalTurnsCount + allMistakes.length;
+  const totalCheckedTurns = naturalTurnsCount + mistakeCount;
   const naturalPct =
     totalCheckedTurns > 0 ? Math.round((naturalTurnsCount / totalCheckedTurns) * 100) : 0;
   const mistakePct = totalCheckedTurns > 0 ? 100 - naturalPct : 0;
 
-  const grammarTagCounts = useMemo(() => {
-    const map = new Map<string, number>();
-    for (const m of allMistakes) {
-      map.set(m.grammarTag, (map.get(m.grammarTag) || 0) + 1);
+  const categoryBreakdown = useMemo(
+    () =>
+      Array.from(new Set(topics.map((t) => t.category))).map((cat) => {
+        const total = topics.filter((t) => t.category === cat).length;
+        const done = topics.filter(
+          (t) => t.category === cat && completedTopicIds.includes(t.id)
+        ).length;
+        return { cat, done, total };
+      }),
+    [topics, completedTopicIds]
+  );
+
+  // Pull real targeted drills from CEFR assessment nextSteps first, then latest session reports
+  const targetedDrills = useMemo(() => {
+    const drills: string[] = [];
+    const seen = new Set<string>();
+    const add = (text: string) => {
+      const clean = text.trim();
+      const key = clean.toLowerCase();
+      if (clean && !seen.has(key)) {
+        seen.add(key);
+        drills.push(clean);
+      }
+    };
+
+    if (assessment?.nextSteps?.length) {
+      assessment.nextSteps.forEach(add);
     }
-    return Array.from(map.entries())
-      .map(([tag, count]) => ({ tag, count }))
-      .sort((a, b) => b.count - a.count);
-  }, [allMistakes]);
+    for (const s of sessions) {
+      if (s.report?.suggestedDrills?.length) {
+        s.report.suggestedDrills.forEach(add);
+      }
+      if (drills.length >= 3) break;
+    }
+    return drills.slice(0, 3);
+  }, [assessment, sessions]);
 
-  const categoryBreakdown = Array.from(new Set(topics.map((t) => t.category))).map((cat) => {
-    const total = topics.filter((t) => t.category === cat).length;
-    const done = topics.filter((t) => t.category === cat && completedTopicIds.includes(t.id)).length;
-    const mistakeCount = allMistakes.filter((m) => m.topicCategory === cat).length;
-    return { cat, done, total, mistakeCount };
-  });
+  const recentRatedSessions = useMemo(
+    () => sessions.filter((s) => Boolean(s.report?.assessedLevel)).slice(0, 4),
+    [sessions]
+  );
 
-  const filteredMistakes = allMistakes.filter((m) => {
-    if (selectedTag && m.grammarTag !== selectedTag) return false;
-    if (selectedCategory && m.topicCategory !== selectedCategory) return false;
-    return true;
-  });
+  const handleRunAssessment = async () => {
+    if (assessLoading || totalUserTurns < 3) return;
+    setAssessLoading(true);
+    setAssessError('');
+    try {
+      const payloadSessions = sessions.slice(0, 40).map((s) => ({
+        topicTitle: s.topicTitle,
+        topicLevel: topicLevelMap.get(s.topicId) || '',
+        mode: s.mode,
+        messages: s.messages
+          .filter((m) => m.content.trim().length > 0)
+          .slice(-40)
+          .map((m) => ({
+            role: m.role,
+            content: m.content,
+            ...(m.correction ? { correction: { hasError: m.correction.hasError } } : {}),
+          })),
+      }));
 
-  const langMeta = getLanguageMeta(profile.activeLanguage || 'hindi');
-  const scriptFont = langMeta.id === 'hindi' ? 'font-hindi' : '';
+      const res = await fetch('/api/assess-cefr', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          language: activeLanguage,
+          currentLevel: profile.level,
+          sessions: payloadSessions,
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data?.assessment) {
+        throw new Error(
+          data?.error || 'Could not assess your CEFR level right now. Please try again.'
+        );
+      }
+
+      onSaveAssessment?.(activeLanguage, data.assessment as CefrAssessment);
+    } catch (err) {
+      setAssessError(
+        err instanceof Error
+          ? err.message
+          : 'Could not assess your CEFR level right now. Please try again.'
+      );
+    } finally {
+      setAssessLoading(false);
+    }
+  };
+
+  const newTurnsSinceAssessment = assessment
+    ? Math.max(0, totalUserTurns - assessment.basedOnTurns)
+    : 0;
+  const assessedRank = assessment ? CEFR_ORDER.indexOf(assessment.level) : -1;
+  const trackRank = CEFR_ORDER.indexOf(profile.level);
+  const recommendationState: 'stay' | 'move-up' | 'move-down' = assessment
+    ? assessedRank > trackRank
+      ? 'move-up'
+      : assessedRank < trackRank
+        ? 'move-down'
+        : 'stay'
+    : 'stay';
+
+  const confidenceStyle =
+    assessment?.confidence === 'high'
+      ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+      : assessment?.confidence === 'medium'
+        ? 'bg-blue-50 text-blue-700 border-blue-200'
+        : 'bg-amber-50 text-amber-800 border-amber-200';
+
+  const assessedDateLabel = assessment
+    ? new Date(assessment.assessedAt).toLocaleDateString('en-US', {
+        month: 'short',
+        day: 'numeric',
+        year: 'numeric',
+      })
+    : '';
 
   return (
-    <div className="max-w-5xl mx-auto px-4 sm:px-8 py-7 space-y-8">
-      <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-3">
+    <div className="max-w-6xl mx-auto px-4 sm:px-8 py-6 sm:py-7 space-y-5">
+      {/* Header */}
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div>
-          <h1 className="text-2xl font-bold text-neutral-900">Your {langMeta.name} {profile.level} Progress</h1>
-          <p className="text-sm text-neutral-500 mt-0.5">
-            Goal: {profile.goal} · Practice plan: {profile.frequency} · {profile.sessionLength} per session
+          <div className="inline-flex items-center gap-1.5 text-xs font-bold text-[#4F46E5]">
+            <Sparkles className="w-3.5 h-3.5" />
+            <span>Progress &amp; Placement</span>
+          </div>
+          <h1 className="text-2xl sm:text-[26px] font-extrabold text-neutral-900 tracking-tight mt-0.5">
+            Your {langMeta.name} {profile.level} Progress
+          </h1>
+          <p className="text-xs text-neutral-500 mt-0.5">
+            Goal: {profile.goal} · {profile.frequency} · {profile.sessionLength} per session
           </p>
         </div>
+
         <button
           onClick={() => setHighlightMistakes((h) => !h)}
           className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border text-xs font-semibold transition-colors whitespace-nowrap shrink-0 w-fit ${
@@ -249,280 +447,392 @@ export function ProgressSection({
         </button>
       </div>
 
-      {/* Stat Grid */}
-      <div className="grid sm:grid-cols-2 lg:grid-cols-4 gap-4">
+      {/* Row 1: 4 Clean KPI Cards */}
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3.5">
         <StatCard
           label="Speaking Time"
           value={`${totalMinutes} min`}
-          hint={`Daily target: ${targetMinutes} min`}
+          hint={`Today: ${todayMinutes} / ${targetMinutes} min`}
           icon={<Clock className="w-4 h-4 text-[#4F46E5]" />}
         />
         <StatCard
           label={`${langMeta.name} Words Spoken`}
-          value={totalWords.toLocaleString()}
-          hint={`Across ${sessions.length} sessions`}
+          value={totalUserWords.toLocaleString()}
+          hint={`Across ${sessions.length} ${sessions.length === 1 ? 'session' : 'sessions'}`}
           icon={<MessageSquare className="w-4 h-4 text-blue-600" />}
         />
         <StatCard
           label="Topics Completed"
-          value={`${completedTopicIds.length} / ${topics.length}`}
-          hint="Use Mark Done on any lesson"
+          value={`${completedInLang} / ${topics.length}`}
+          hint={`${langMeta.name} lessons done`}
           icon={<CheckCircle2 className="w-4 h-4 text-emerald-600" />}
         />
         <StatCard
           label="Mistakes Caught"
-          value={`${allMistakes.length}`}
+          value={`${mistakeCount}`}
           hint={
-            allMistakes.length > 0
-              ? `${grammarTagCounts[0]?.tag || 'Grammar'} needs focus`
-              : `${masteredVocab} vocab mastered`
+            mistakeCount > 0 ? `${topGrammarTag} top focus` : `${masteredVocab} vocab mastered`
           }
-          icon={<AlertTriangle className="w-4 h-4 text-amber-600" />}
+          icon={<AlertTriangle className="w-4 h-4 text-amber-500" />}
         />
       </div>
 
-      {/* Session Goal & Mistake-Highlighted Accuracy Progress Bars */}
-      <div className="bg-white rounded-2xl border border-neutral-200 p-6 space-y-5">
-        <div className="space-y-2.5">
-          <div className="flex items-center justify-between gap-3">
-            <div className="flex items-center gap-2">
-              <Award className="w-5 h-5 text-[#4F46E5]" />
-              <h2 className="text-base font-bold text-neutral-900">Session Goal Progress</h2>
-            </div>
-            <span className="text-sm font-semibold tabular-nums text-neutral-700">
-              {totalMinutes} / {targetMinutes} mins ({goalPct}%)
-            </span>
+      {/* Row 2: CEFR Level Assessment — prominent right at the top */}
+      <div className="bg-white rounded-2xl border border-neutral-200 p-5 space-y-3.5">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h2 className="text-[15px] font-bold text-neutral-900">CEFR Level Assessment</h2>
+            <p className="text-[11px] text-neutral-500 mt-0.5">
+              {assessment
+                ? `Assessed ${assessedDateLabel} · ${assessment.basedOnTurns} replies (${assessment.basedOnWords} words)`
+                : `Your track: ${CEFR_PROFILES[profile.level].label}`}
+            </p>
           </div>
-          <div className="h-3 rounded-full bg-neutral-100 overflow-hidden flex">
-            <div
-              className="h-full bg-[#4F46E5] transition-all duration-300"
-              style={{ width: `${goalPct}%` }}
-            />
-          </div>
+
+          {totalUserTurns >= 3 && (
+            <button
+              type="button"
+              onClick={() => void handleRunAssessment()}
+              disabled={assessLoading}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#4F46E5] hover:bg-[#4338CA] disabled:opacity-60 text-white text-xs font-semibold transition-colors whitespace-nowrap shrink-0"
+            >
+              {assessLoading ? (
+                <>
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  Assessing…
+                </>
+              ) : assessment ? (
+                <>
+                  <RefreshCw className="w-3.5 h-3.5" />
+                  Re-assess
+                </>
+              ) : (
+                <>
+                  <Target className="w-3.5 h-3.5" />
+                  Assess Level
+                </>
+              )}
+            </button>
+          )}
         </div>
 
-        {/* Accuracy vs Mistake Highlight Bar */}
-        <div className="pt-4 border-t border-neutral-100 space-y-2.5">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="text-sm font-bold text-neutral-900">
-              Accuracy vs. Mistakes Bar
+        {assessError && (
+          <div className="rounded-xl bg-rose-50 border border-rose-200 px-3.5 py-2.5 text-xs text-rose-800 flex items-center justify-between gap-2">
+            <span>{assessError}</span>
+            <button
+              type="button"
+              onClick={() => void handleRunAssessment()}
+              className="font-semibold underline shrink-0"
+            >
+              Retry
+            </button>
+          </div>
+        )}
+
+        {/* Horizontal A1 - B2 Scale Bar */}
+        <div className="grid grid-cols-4 gap-2.5">
+          {CEFR_ORDER.map((lvl, idx) => {
+            const isAssessed = assessment?.level === lvl;
+            const isBelowAssessed = assessment ? idx < assessedRank : false;
+            const isTrack = !assessment && profile.level === lvl;
+            return (
+              <div
+                key={lvl}
+                className={`h-10 rounded-xl border flex items-center justify-center text-xs font-bold transition-colors ${
+                  isAssessed
+                    ? 'bg-emerald-700 border-emerald-700 text-white shadow-sm'
+                    : isBelowAssessed
+                      ? 'bg-emerald-100/80 border-emerald-200 text-emerald-800'
+                      : isTrack
+                        ? 'bg-neutral-100 border-neutral-400 text-neutral-900'
+                        : 'bg-white border-neutral-200 text-neutral-600'
+                }`}
+                title={
+                  isAssessed
+                    ? `Assessed: ${CEFR_PROFILES[lvl].label}`
+                    : profile.level === lvl
+                      ? `Current track: ${CEFR_PROFILES[lvl].label}`
+                      : CEFR_PROFILES[lvl].label
+                }
+              >
+                {lvl}
+                {isAssessed && assessment.sublevel ? (
+                  <span className="ml-1 text-[10px] font-medium opacity-85 hidden sm:inline">
+                    {assessment.sublevel}
+                  </span>
+                ) : null}
+              </div>
+            );
+          })}
+        </div>
+
+        {/* State-specific detail strip */}
+        {assessLoading ? (
+          <div className="flex items-center gap-2 text-xs text-neutral-600 pt-1">
+            <Loader2 className="w-3.5 h-3.5 animate-spin text-[#4F46E5]" />
+            <span>
+              Evaluating {totalUserTurns} {langMeta.name} replies against CEFR A1–B2 criteria…
+            </span>
+          </div>
+        ) : totalUserTurns < 3 ? (
+          <div className="rounded-xl bg-[#FAFAFC] border border-neutral-200 px-3.5 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="space-y-1.5 flex-1">
+              <div className="flex items-center justify-between text-xs">
+                <span className="font-semibold text-neutral-800">
+                  Not assessed yet — need 3 {langMeta.name} replies first
+                </span>
+                <span className="tabular-nums font-semibold text-neutral-500">
+                  {totalUserTurns} / 3
+                </span>
+              </div>
+              <div className="h-1.5 rounded-full bg-neutral-200 overflow-hidden">
+                <div
+                  className="h-full bg-[#4F46E5] transition-all duration-300"
+                  style={{ width: `${Math.min(100, Math.round((totalUserTurns / 3) * 100))}%` }}
+                />
+              </div>
             </div>
-            <div className="flex items-center gap-4 text-xs tabular-nums">
+            {onGoToSpeak && (
+              <button
+                type="button"
+                onClick={onGoToSpeak}
+                className="px-3 py-1.5 rounded-xl bg-[#4F46E5] hover:bg-[#4338CA] text-white text-xs font-semibold whitespace-nowrap shrink-0 w-fit"
+              >
+                Practice in Speak
+              </button>
+            )}
+          </div>
+        ) : !assessment ? (
+          <p className="text-xs text-neutral-600">
+            You have <strong>{totalUserTurns} replies</strong> ({totalUserWords} words) ready. Click <strong>Assess Level</strong> to get an unbiased CEFR A1–B2 rating before changing your track.
+          </p>
+        ) : (
+          <div className="space-y-3 pt-0.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center gap-2">
+                <span
+                  className={`px-2.5 py-0.5 rounded-full border text-[11px] font-semibold capitalize ${confidenceStyle}`}
+                >
+                  {assessment.confidence} confidence
+                </span>
+                {newTurnsSinceAssessment > 0 && (
+                  <span className="text-[11px] font-semibold text-[#4F46E5]">
+                    {newTurnsSinceAssessment} new{' '}
+                    {newTurnsSinceAssessment === 1 ? 'reply' : 'replies'} since last check
+                  </span>
+                )}
+              </div>
+
+              {recommendationState !== 'stay' && onSelectLevel ? (
+                <button
+                  type="button"
+                  onClick={() => onSelectLevel(assessment.level)}
+                  className="inline-flex items-center gap-1 px-3 py-1 rounded-xl bg-[#EEF2FF] hover:bg-indigo-100 text-[#4F46E5] text-xs font-semibold transition-colors whitespace-nowrap"
+                >
+                  {recommendationState === 'move-up' ? (
+                    <TrendingUp className="w-3.5 h-3.5" />
+                  ) : (
+                    <TrendingDown className="w-3.5 h-3.5" />
+                  )}
+                  Switch Track to {assessment.level}
+                </button>
+              ) : (
+                <span className="inline-flex items-center gap-1 text-xs font-semibold text-emerald-700">
+                  <CheckCircle2 className="w-3.5 h-3.5" />
+                  Aligned with track
+                </span>
+              )}
+            </div>
+
+            <p className="text-xs text-neutral-700 leading-relaxed">{assessment.rationale}</p>
+
+            <button
+              type="button"
+              onClick={() => setShowDimensionDetails((prev) => !prev)}
+              className="text-[11px] font-semibold text-[#4F46E5] hover:underline"
+            >
+              {showDimensionDetails ? 'Hide skill breakdown' : 'View skill breakdown (4 areas)'}
+            </button>
+
+            {showDimensionDetails && (
+              <div className="grid sm:grid-cols-2 lg:grid-cols-4 gap-2.5 pt-1">
+                {(
+                  [
+                    { key: 'grammar', label: 'Grammar', data: assessment.dimensions.grammar },
+                    {
+                      key: 'vocabulary',
+                      label: 'Vocabulary',
+                      data: assessment.dimensions.vocabulary,
+                    },
+                    { key: 'fluency', label: 'Fluency', data: assessment.dimensions.fluency },
+                    {
+                      key: 'comprehension',
+                      label: 'Comprehension',
+                      data: assessment.dimensions.comprehension,
+                    },
+                  ] as const
+                ).map(({ key, label, data }) => (
+                  <div
+                    key={key}
+                    className="rounded-xl border border-neutral-200 bg-[#FAFAFC] p-3 space-y-1"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[11px] font-bold text-neutral-800">{label}</span>
+                      <span
+                        className="px-1.5 py-0.5 rounded text-[10px] font-bold"
+                        style={{
+                          backgroundColor: CEFR_PROFILES[data.level].badgeBg,
+                          color: CEFR_PROFILES[data.level].badgeText,
+                        }}
+                      >
+                        {data.level}
+                      </span>
+                    </div>
+                    <p className="text-[11px] text-neutral-600 leading-relaxed">{data.note}</p>
+                  </div>
+                ))}
+              </div>
+            )}
+
+            {recentRatedSessions.length > 0 && (
+              <div className="pt-2 border-t border-neutral-100 flex flex-wrap items-center gap-1.5">
+                <span className="text-[11px] text-neutral-400 mr-1">Recent sessions:</span>
+                {recentRatedSessions.map((s) => {
+                  const lvl = s.report!.assessedLevel!;
+                  return (
+                    <button
+                      key={s.id}
+                      type="button"
+                      onClick={() => onOpenSession?.(s)}
+                      className="inline-flex items-center gap-1.5 px-2 py-1 rounded-lg border border-neutral-200 bg-white hover:bg-neutral-50 text-[11px]"
+                    >
+                      <span
+                        className="font-bold"
+                        style={{ color: CEFR_PROFILES[lvl].badgeText }}
+                      >
+                        {lvl}
+                      </span>
+                      <span className="text-neutral-600 truncate max-w-[140px]">
+                        {s.topicTitle}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        )}
+      </div>
+
+      {/* Row 3: Session Goal + Accuracy Bar & Targeted Practice Drills */}
+      <div className="grid lg:grid-cols-12 gap-4 items-stretch">
+        <div className="lg:col-span-5 bg-white rounded-2xl border border-neutral-200 p-5 space-y-4">
+          <div className="space-y-2">
+            <div className="flex items-center gap-2">
+              <Award className="w-4.5 h-4.5 text-[#4F46E5]" />
+              <h2 className="text-[15px] font-bold text-neutral-900">Session Goal Progress</h2>
+            </div>
+            <div className="flex items-center justify-end text-xs font-semibold tabular-nums text-neutral-700">
+              {todayMinutes} / {targetMinutes} mins ({goalPct}%)
+            </div>
+            <div className="h-2.5 rounded-full bg-neutral-100 overflow-hidden">
+              <div
+                className="h-full rounded-full bg-[#4F46E5] transition-all duration-300"
+                style={{ width: `${goalPct}%` }}
+              />
+            </div>
+          </div>
+
+          <div className="pt-4 border-t border-neutral-100 space-y-2">
+            <div className="text-sm font-bold text-neutral-900">Accuracy vs. Mistakes Bar</div>
+            <div className="flex flex-wrap items-center justify-between gap-2 text-xs tabular-nums">
               <span className="inline-flex items-center gap-1.5 text-emerald-700 font-semibold">
-                <span className="w-2.5 h-2.5 rounded-full bg-emerald-500" />
+                <span className="w-2 h-2 rounded-full bg-emerald-500" />
                 {naturalTurnsCount} natural ({naturalPct}%)
               </span>
               <span className="inline-flex items-center gap-1.5 text-rose-600 font-semibold">
-                <span className="w-2.5 h-2.5 rounded-full bg-rose-500" />
-                {allMistakes.length} mistakes ({mistakePct}%)
+                <span className="w-2 h-2 rounded-full bg-rose-500" />
+                {mistakeCount} {mistakeCount === 1 ? 'mistake' : 'mistakes'} ({mistakePct}%)
               </span>
             </div>
-          </div>
-
-          <div className="h-3.5 rounded-full bg-neutral-100 overflow-hidden flex">
-            {totalCheckedTurns > 0 ? (
-              <>
-                <div
-                  className="h-full bg-emerald-500 transition-all duration-300"
-                  style={{ width: `${naturalPct}%` }}
-                  title={`${naturalTurnsCount} natural sentences`}
-                />
-                {highlightMistakes && allMistakes.length > 0 && (
+            <div className="h-2.5 rounded-full bg-neutral-100 overflow-hidden flex">
+              {totalCheckedTurns > 0 ? (
+                <>
                   <div
-                    className="h-full bg-rose-500 transition-all duration-300"
-                    style={{ width: `${mistakePct}%` }}
-                    title={`${allMistakes.length} mistakes to review`}
+                    className="h-full bg-emerald-500 transition-all duration-300"
+                    style={{ width: `${naturalPct}%` }}
                   />
-                )}
-              </>
-            ) : (
-              <div className="h-full w-full bg-neutral-100" />
-            )}
+                  {highlightMistakes && mistakeCount > 0 && (
+                    <div
+                      className="h-full bg-rose-500 transition-all duration-300"
+                      style={{ width: `${mistakePct}%` }}
+                    />
+                  )}
+                </>
+              ) : (
+                <div className="h-full w-full bg-neutral-200/70" />
+              )}
+            </div>
+            <p className="text-[11px] text-neutral-500 leading-relaxed">
+              {totalCheckedTurns === 0
+                ? `Chat in Teaching Mode or click Finish & Report to check your ${langMeta.name} replies.`
+                : `Checked turns across your ${langMeta.name} sessions track grammar, vocabulary, and phrasing accuracy.`}
+            </p>
+          </div>
+        </div>
+
+        <div className="lg:col-span-7 bg-white rounded-2xl border border-neutral-200 p-5 space-y-3 flex flex-col">
+          <div className="flex items-center justify-between gap-2">
+            <h2 className="text-[15px] font-bold text-neutral-900">Targeted Practice Drills</h2>
+            <span className="text-xs font-medium text-neutral-400">Next session</span>
           </div>
 
-          {totalCheckedTurns === 0 ? (
-            <p className="text-xs text-neutral-500">
-              Chat in <strong>Teaching Mode</strong> to automatically check your Hindi sentences and highlight mistakes right in this bar.
-            </p>
+          {targetedDrills.length > 0 ? (
+            <div className="grid sm:grid-cols-3 gap-2.5 flex-1">
+              {targetedDrills.map((drill, i) => (
+                <div
+                  key={i}
+                  className="rounded-xl bg-[#EEF2FF]/70 border border-indigo-100 px-3.5 py-3 text-xs font-semibold text-neutral-800 leading-snug"
+                >
+                  {drill}
+                </div>
+              ))}
+            </div>
           ) : (
-            <p className="text-xs text-neutral-500">
-              The rose section highlights every checked sentence that had a gender, postposition, or tense error.
+            <p className="text-xs text-neutral-500 py-2">
+              Finish a chat report or run a CEFR assessment to generate personalized drills for your next session.
             </p>
           )}
         </div>
       </div>
 
-      {/* Topic Category Progress with Mistake Highlight Markers */}
-      <div className="bg-white rounded-2xl border border-neutral-200 p-6 space-y-4">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <h2 className="text-base font-bold text-neutral-900">Curriculum Coverage by Category</h2>
-          {selectedCategory && (
-            <button
-              onClick={() => setSelectedCategory(null)}
-              className="text-xs font-semibold text-[#4F46E5] hover:underline"
-            >
-              Clear category filter ({selectedCategory})
-            </button>
-          )}
-        </div>
-        <div className="grid sm:grid-cols-2 gap-x-8 gap-y-4">
+      {/* Row 4: Curriculum Coverage by Category */}
+      <div className="bg-white rounded-2xl border border-neutral-200 p-5 space-y-3.5">
+        <h2 className="text-[15px] font-bold text-neutral-900">
+          Curriculum Coverage by Category
+        </h2>
+
+        <div className="grid grid-cols-2 lg:grid-cols-4 gap-x-6 gap-y-4">
           {categoryBreakdown.map((row) => {
             const donePct = row.total > 0 ? Math.round((row.done / row.total) * 100) : 0;
-            const hasMistakes = highlightMistakes && row.mistakeCount > 0;
-            const isSelected = selectedCategory === row.cat;
             return (
-              <button
-                key={row.cat}
-                onClick={() =>
-                  setSelectedCategory((prev) => (prev === row.cat ? null : row.cat))
-                }
-                className={`text-left space-y-1.5 rounded-xl p-2 -m-2 transition-colors ${
-                  isSelected ? 'bg-[#EEF2FF]' : 'hover:bg-neutral-50'
-                }`}
-              >
+              <div key={row.cat} className="space-y-1.5">
                 <div className="flex items-center justify-between gap-2 text-xs">
-                  <span className="font-semibold text-neutral-800">{row.cat}</span>
-                  <div className="flex items-center gap-2 tabular-nums">
-                    {hasMistakes && (
-                      <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-[#FFE8E5] text-[#B91C1C] text-[11px] font-semibold">
-                        <AlertTriangle className="w-3 h-3" />
-                        {row.mistakeCount} {row.mistakeCount === 1 ? 'mistake' : 'mistakes'}
-                      </span>
-                    )}
-                    <span className="text-neutral-500">
-                      {row.done} / {row.total}
-                    </span>
-                  </div>
+                  <span className="font-semibold text-neutral-800 truncate">{row.cat}</span>
+                  <span className="text-neutral-500 tabular-nums shrink-0">
+                    {row.done} / {row.total}
+                  </span>
                 </div>
-                <div className="h-2.5 rounded-full bg-neutral-100 overflow-hidden flex">
+                <div className="h-1.5 rounded-full bg-neutral-100 overflow-hidden">
                   <div
                     className="h-full bg-emerald-500 transition-all duration-300"
                     style={{ width: `${donePct}%` }}
                   />
-                  {hasMistakes && (
-                    <div
-                      className="h-full bg-[#4F46E5] transition-all duration-300"
-                      style={{
-                        width: `${Math.max(8, Math.min(100 - donePct, row.mistakeCount * 10))}%`,
-                      }}
-                    />
-                  )}
                 </div>
-              </button>
+              </div>
             );
           })}
         </div>
-      </div>
-
-      {/* Mistakes You Are Making — Breakdown Bars & Highlighted Cards */}
-      <div className="bg-white rounded-2xl border border-neutral-200 p-6 space-y-5">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div>
-            <h2 className="text-base font-bold text-neutral-900">
-              Mistake Highlights &amp; Focus Areas
-            </h2>
-            <p className="text-xs text-neutral-500 mt-0.5">
-              Click any grammar bar or category above to filter the exact mistakes to fix before your exam
-            </p>
-          </div>
-          {selectedTag && (
-            <button
-              onClick={() => setSelectedTag(null)}
-              className="text-xs font-semibold text-[#4F46E5] hover:underline"
-            >
-              Show all ({allMistakes.length})
-            </button>
-          )}
-        </div>
-
-        {allMistakes.length === 0 ? (
-          <div className="rounded-xl bg-neutral-50 border border-neutral-200 p-6 text-center space-y-1">
-            <BookOpen className="w-6 h-6 text-neutral-300 mx-auto" />
-            <p className="text-sm font-medium text-neutral-800">No mistakes logged yet</p>
-            <p className="text-xs text-neutral-500">
-              Send messages in Teaching Mode or click Finish &amp; Report to automatically highlight your grammar and phrasing mistakes here.
-            </p>
-          </div>
-        ) : (
-          <>
-            {/* Grammar Mistake Bars */}
-            <div className="grid sm:grid-cols-2 gap-3">
-              {grammarTagCounts.map(({ tag, count }) => {
-                const maxCount = grammarTagCounts[0]?.count || 1;
-                const widthPct = Math.round((count / maxCount) * 100);
-                const active = selectedTag === tag;
-                return (
-                  <button
-                    key={tag}
-                    onClick={() => setSelectedTag((prev) => (prev === tag ? null : tag))}
-                    className={`p-3 rounded-xl border text-left transition-colors ${
-                      active
-                        ? 'border-[#4F46E5] bg-[#EEF2FF]'
-                        : 'border-neutral-200 bg-neutral-50/70 hover:bg-neutral-50'
-                    }`}
-                  >
-                    <div className="flex items-center justify-between text-xs mb-1.5">
-                      <span className="font-semibold text-neutral-900">{tag}</span>
-                      <span className="text-[#4F46E5] font-semibold tabular-nums">
-                        {count} {count === 1 ? 'mistake' : 'mistakes'}
-                      </span>
-                    </div>
-                    <div className="h-2 rounded-full bg-neutral-200/70 overflow-hidden">
-                      <div
-                        className="h-full rounded-full bg-[#4F46E5] transition-all duration-300"
-                        style={{ width: `${widthPct}%` }}
-                      />
-                    </div>
-                  </button>
-                );
-              })}
-            </div>
-
-            {/* Highlighted Mistake List */}
-            <div className="space-y-2.5 pt-1">
-              {filteredMistakes.map((item) => (
-                <div
-                  key={item.id}
-                  className={`rounded-xl border p-4 space-y-1.5 transition-colors ${
-                    highlightMistakes
-                      ? 'bg-[#FFF9F8] border-[#FECACA]'
-                      : 'bg-neutral-50 border-neutral-200'
-                  }`}
-                >
-                  <div className="flex items-center justify-between gap-2 text-xs">
-                    <span className="font-semibold text-[#B91C1C]">
-                      {item.grammarTag}
-                      <span className="text-neutral-500 font-normal">
-                        {' '}· {item.topicTitle} ({item.topicCategory})
-                      </span>
-                    </span>
-                    {onOpenSession && (
-                      <button
-                        onClick={() => onOpenSession(item.session)}
-                        className="inline-flex items-center gap-0.5 text-neutral-600 hover:text-[#4F46E5] font-semibold whitespace-nowrap shrink-0"
-                      >
-                        Open Chat
-                        <ArrowUpRight className="w-3.5 h-3.5" />
-                      </button>
-                    )}
-                  </div>
-                  <div className={`text-sm ${scriptFont} text-[#991B1B] bg-[#FEE2E2]/70 px-2.5 py-1 rounded-lg inline-block line-through decoration-[#4F46E5]`}>
-                    {item.original}
-                  </div>
-                  <div className={`text-sm ${scriptFont} font-semibold text-emerald-800`}>
-                    {item.corrected}
-                  </div>
-                  <p className="text-xs text-neutral-600 leading-relaxed">{item.explanation}</p>
-                </div>
-              ))}
-              {filteredMistakes.length === 0 && (
-                <p className="text-xs text-neutral-500 text-center py-4">
-                  No mistakes match the selected filter.
-                </p>
-              )}
-            </div>
-          </>
-        )}
       </div>
     </div>
   );
@@ -540,13 +850,13 @@ function StatCard({
   icon: React.ReactNode;
 }) {
   return (
-    <div className="bg-white rounded-2xl border border-neutral-200 p-5 space-y-2">
-      <div className="flex items-center justify-between text-xs text-neutral-500">
-        <span>{label}</span>
+    <div className="bg-white rounded-2xl border border-neutral-200 px-4 py-3.5 space-y-1">
+      <div className="flex items-center justify-between gap-2 text-xs text-neutral-500">
+        <span className="truncate">{label}</span>
         {icon}
       </div>
-      <div className="text-2xl font-bold text-neutral-900 tabular-nums">{value}</div>
-      <div className="text-xs text-neutral-500">{hint}</div>
+      <div className="text-2xl font-extrabold text-neutral-900 tabular-nums">{value}</div>
+      <div className="text-[11px] text-neutral-400 truncate">{hint}</div>
     </div>
   );
 }

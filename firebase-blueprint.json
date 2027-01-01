@@ -13,7 +13,7 @@
         },
         "profile": {
           "type": "object",
-          "description": "Learner preferences including B1 level, voice rate, and display toggles."
+          "description": "Learner preferences including active language, CEFR level, assessedCefrLevels map, voice rate, and display toggles."
         },
         "tunnel": {
           "type": "object",

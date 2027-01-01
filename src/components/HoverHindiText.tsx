@@ -175,15 +175,11 @@ export function HoverHindiText({
     const controller = new AbortController();
     abortRef.current = controller;
 
-    fetch('/api/kaggle/analyze', {
+    fetch('/api/quick-lookup', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       signal: controller.signal,
       body: JSON.stringify({
-        tunnelUrl: tunnel.url,
-        model: tunnel.model,
-        apiFormat: tunnel.apiFormat,
-        task: 'quick-lookup',
         text: word,
         language,
         level,

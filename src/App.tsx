@@ -902,6 +902,9 @@ export default function App() {
             profile={profile}
             tunnel={tunnel}
             vocab={vocabForLang}
+            allTopics={allTopics}
+            completedTopicIds={completedTopicIds}
+            allSessionsForLang={sessionsForLang}
             isTopicCompleted={completedTopicIds.includes(activeTopic.id)}
             onUpdateProfile={setProfile}
             onSelectLevel={handleSelectLevel}
@@ -974,6 +977,7 @@ export default function App() {
           <HistorySection
             sessions={sessionsForLang}
             tutors={ALL_TUTORS}
+            profile={profile}
             onOpenSession={(s) => {
               setActiveSessionId(s.id);
               setActiveNav('speak');
@@ -992,6 +996,17 @@ export default function App() {
               setActiveSessionId(s.id);
               setActiveNav('speak');
             }}
+            onSaveAssessment={(lang, assessment) => {
+              setProfile((prev) => ({
+                ...prev,
+                assessedCefrLevels: {
+                  ...(prev.assessedCefrLevels || {}),
+                  [lang]: assessment,
+                },
+              }));
+            }}
+            onSelectLevel={handleSelectLevel}
+            onGoToSpeak={() => setActiveNav('speak')}
           />
         ) : activeNav === 'help' ? (
           <HelpSection speechRate={profile.speechRate} language={activeLanguage} />

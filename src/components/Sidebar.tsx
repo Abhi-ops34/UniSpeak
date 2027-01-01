@@ -420,45 +420,65 @@ export function Sidebar({
               )}
             </div>
 
-            <div
-              className={`w-full flex items-center ${
-                collapsed ? 'justify-center px-1' : 'gap-2.5 px-2.5'
-              } py-1`}
-            >
-              <button
-                onClick={() => handleNav('settings')}
-                className="flex items-center gap-2.5 min-w-0 flex-1 hover:opacity-85 transition-opacity text-left"
-                title={authUser.email || profile.name}
-              >
-                {authUser.photoURL ? (
-                  <img
-                    src={authUser.photoURL}
-                    alt={authUser.displayName || profile.name}
-                    className="w-7 h-7 rounded-full object-cover shrink-0 border border-slate-600"
-                    referrerPolicy="no-referrer"
-                  />
-                ) : (
-                  <div className="w-7 h-7 rounded-full bg-slate-700 text-slate-100 text-[11px] font-semibold flex items-center justify-center shrink-0">
-                    {profile.initials || 'U'}
-                  </div>
-                )}
-                {!collapsed && (
-                  <span className="text-[12px] font-medium text-slate-200 truncate flex-1">
-                    {authUser.displayName || profile.name || 'Learner'}
-                  </span>
-                )}
-              </button>
-              {!collapsed && (
-                <button
-                  onClick={onSignOut}
-                  className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800 transition-colors shrink-0"
-                  title="Sign out"
-                  aria-label="Sign out"
+            {(() => {
+              const trimmedProfileName = profile.name.trim();
+              const sidebarDisplayName = trimmedProfileName || authUser.displayName || 'Learner';
+              const hasCustomName = Boolean(
+                trimmedProfileName &&
+                  authUser.displayName &&
+                  trimmedProfileName.toLowerCase() !== authUser.displayName.trim().toLowerCase()
+              );
+              const computedInitials =
+                profile.initials.trim() ||
+                sidebarDisplayName
+                  .split(/\s+/)
+                  .filter(Boolean)
+                  .slice(0, 2)
+                  .map((p) => p[0].toUpperCase())
+                  .join('') ||
+                'U';
+              return (
+                <div
+                  className={`w-full flex items-center ${
+                    collapsed ? 'justify-center px-1' : 'gap-2.5 px-2.5'
+                  } py-1`}
                 >
-                  <LogOut className="w-3.5 h-3.5" />
-                </button>
-              )}
-            </div>
+                  <button
+                    onClick={() => handleNav('settings')}
+                    className="flex items-center gap-2.5 min-w-0 flex-1 hover:opacity-85 transition-opacity text-left"
+                    title={sidebarDisplayName}
+                  >
+                    {authUser.photoURL && !hasCustomName ? (
+                      <img
+                        src={authUser.photoURL}
+                        alt={sidebarDisplayName}
+                        className="w-7 h-7 rounded-full object-cover shrink-0 border border-slate-600"
+                        referrerPolicy="no-referrer"
+                      />
+                    ) : (
+                      <div className="w-7 h-7 rounded-full bg-slate-700 text-slate-100 text-[11px] font-semibold flex items-center justify-center shrink-0">
+                        {computedInitials}
+                      </div>
+                    )}
+                    {!collapsed && (
+                      <span className="text-[12px] font-medium text-slate-200 truncate flex-1">
+                        {sidebarDisplayName}
+                      </span>
+                    )}
+                  </button>
+                  {!collapsed && (
+                    <button
+                      onClick={onSignOut}
+                      className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800 transition-colors shrink-0"
+                      title="Sign out"
+                      aria-label="Sign out"
+                    >
+                      <LogOut className="w-3.5 h-3.5" />
+                    </button>
+                  )}
+                </div>
+              );
+            })()}
           </div>
         ) : (
           <div className="pt-2 mt-1 border-t border-slate-800 space-y-1.5">

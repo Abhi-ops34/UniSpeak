@@ -30,7 +30,6 @@ export function WordLookupModal({
   word,
   contextSentence,
   sourceLabel,
-  tunnel,
   speechRate,
   language = 'hindi',
   level = 'B1',
@@ -78,14 +77,10 @@ export function WordLookupModal({
     setLoading(true);
     setResult(null);
 
-    fetch('/api/kaggle/analyze', {
+    fetch('/api/lookup', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
-        tunnelUrl: tunnel.url,
-        model: tunnel.model,
-        apiFormat: tunnel.apiFormat,
-        task: 'lookup',
         text: word,
         language,
         level,
@@ -118,7 +113,7 @@ export function WordLookupModal({
     return () => {
       cancelled = true;
     };
-  }, [word, contextSentence, tunnel.url, tunnel.model, tunnel.apiFormat, existingVocab]);
+  }, [word, contextSentence, language, level, existingVocab]);
 
   if (!word) return null;
 

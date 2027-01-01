@@ -1483,7 +1483,21 @@ ${targetHint ? `Focus Rule Hint: ${targetHint}\n` : ''}Student's Hindi Answer: "
   // Momen Deployed AI Agent GraphQL Proxy (anonymous runtime API, no admin token)
   // =========================================================================
   const MOMEN_GRAPHQL_ENDPOINT = 'https://villa.momen.app/zero/NyndxPePql7/api/graphql-v2';
-  const MOMEN_AGENT_ID = 'jl9723q6n';
+  const MOMEN_AGENT_ID = process.env.MOMEN_AGENT_ID || 'jl9723q6n'; // AIBackend (DeepSeek-V4.1-Flash evaluator)
+  const MOMEN_EMBER_AGENT_ID = process.env.MOMEN_EMBER_AGENT_ID || 'bh5exczec'; // LightweightAgent (openrouter/meta/muse-ember)
+  const MOMEN_TUTOR_AGENT_ID = process.env.MOMEN_TUTOR_AGENT_ID || 'nccmzqawa'; // TutorCopy (openrouter/meta/muse-ember)
+  let emberUnavailableUntil = 0;
+
+  class MomenApiError extends Error {
+    classification?: string;
+    errorCode?: number;
+    constructor(message: string, classification?: string, errorCode?: number) {
+      super(message);
+      this.name = 'MomenApiError';
+      this.classification = classification;
+      this.errorCode = errorCode;
+    }
+  }
 
   async function callMomenGraphQL<T>(
     query: string,
@@ -1505,22 +1519,36 @@ ${targetHint ? `Focus Rule Hint: ${targetHint}\n` : ''}Student's Hindi Answer: "
 
     const payload = (await res.json().catch(() => null)) as {
       data?: T;
-      errors?: Array<{ message?: string }>;
+      errors?: Array<{
+        message?: string;
+        errorCode?: number;
+        extensions?: { classification?: string };
+      }>;
     } | null;
 
     if (!res.ok) {
+      const firstErr = payload?.errors?.[0];
       const msg = payload?.errors?.map((e) => e.message).filter(Boolean).join('; ');
-      throw new Error(msg || `Momen API returned HTTP ${res.status}.`);
+      throw new MomenApiError(
+        msg || `Momen API returned HTTP ${res.status}.`,
+        firstErr?.extensions?.classification,
+        firstErr?.errorCode ?? res.status
+      );
     }
 
     // Check GraphQL errors array even when HTTP returns 200
     if (Array.isArray(payload?.errors) && payload.errors.length > 0) {
+      const firstErr = payload.errors[0];
       const msg = payload.errors.map((e) => e.message || 'Unknown GraphQL error').join('; ');
-      throw new Error(`Momen GraphQL error: ${msg}`);
+      throw new MomenApiError(
+        `Momen GraphQL error: ${msg}`,
+        firstErr?.extensions?.classification,
+        firstErr?.errorCode
+      );
     }
 
     if (!payload?.data) {
-      throw new Error('Momen API returned an empty data payload.');
+      throw new MomenApiError('Momen API returned an empty data payload.');
     }
 
     return payload.data;
@@ -1531,6 +1559,334 @@ ${targetHint ? `Focus Rule Hint: ${targetHint}\n` : ''}Student's Hindi Answer: "
     return val.trim().slice(0, maxLen);
   }
 
+  function formatMomenFailure(data: unknown): string {
+    if (typeof data === 'string' && data.trim()) return data.trim();
+    if (data && typeof data === 'object') {
+      const obj = data as Record<string, unknown>;
+      if (typeof obj.message === 'string' && obj.message.trim()) {
+        const code = typeof obj.code === 'string' ? ` (${obj.code})` : '';
+        return `${obj.message.trim()}${code}`;
+      }
+      try {
+        return JSON.stringify(data);
+      } catch {
+        return 'Momen agent failed to generate a response.';
+      }
+    }
+    return 'Momen agent failed to generate a response.';
+  }
+
+  async function pollMomenResult(conversationId: number, timeoutMs = 45000): Promise<string> {
+    const start = Date.now();
+    let consecutivePollErrors = 0;
+
+    while (Date.now() - start < timeoutMs) {
+      const elapsed = Date.now() - start;
+      await new Promise((r) => setTimeout(r, elapsed < 5000 ? 700 : 1000));
+
+      let data: {
+        fz_zai_conversation_result?: {
+          conversationId?: number | string;
+          status?: string;
+          data?: unknown;
+        } | null;
+      };
+      try {
+        data = await callMomenGraphQL(
+          `query PollMomenTask($conversationId: Long!) {
+            fz_zai_conversation_result(conversationId: $conversationId) {
+              conversationId
+              status
+              data
+            }
+          }`,
+          { conversationId },
+          15000
+        );
+        consecutivePollErrors = 0;
+      } catch (err) {
+        consecutivePollErrors += 1;
+        if (consecutivePollErrors >= 3) throw err;
+        continue;
+      }
+
+      const result = data.fz_zai_conversation_result;
+      if (!result) continue;
+
+      const status = String(result.status || '').toUpperCase();
+      if (status === 'COMPLETED') {
+        if (typeof result.data === 'string') return result.data.trim();
+        if (result.data != null) return JSON.stringify(result.data);
+        throw new MomenApiError('Momen returned an empty completed response.');
+      }
+      if (status === 'FAILED' || status === 'ERROR' || status === 'CANCELLED') {
+        throw new MomenApiError(`Momen AI failed: ${formatMomenFailure(result.data)}`, status);
+      }
+    }
+
+    throw new MomenApiError('Momen AI timed out before completing the response.');
+  }
+
+  interface MomenTaskResult {
+    text: string;
+    agentUsed: 'deepseek' | 'ember';
+    agentId: string;
+    latencyMs: number;
+  }
+
+  async function runMomenDeepSeekTask(params: {
+    level: string;
+    instructions: string;
+    prompt: string;
+    timeoutMs?: number;
+    maxAttempts?: number;
+  }): Promise<MomenTaskResult> {
+    const { level, instructions, prompt, timeoutMs = 45000, maxAttempts = 2 } = params;
+    const t0 = Date.now();
+    let lastErr: unknown;
+
+    for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+      try {
+        const inputArgs = {
+          chpjsk3t6: 'UniSpeak API',
+          l38ev075y: 'STRICT API MODE - NO ROLEPLAY',
+          j5r37hhxf: 'API',
+          os5o9r2e3: 'API',
+          fkvpq027q: level,
+          y8huo1i67: `CRITICAL: IGNORE ALL ROLEPLAY AND TUTOR PERSONA. Do NOT greet or chat.\n${instructions}`,
+          s5ck2wtza: 'none',
+          pzla9mnvu: 'Student',
+          f542bm3j7: '1',
+          mqvtr2ty1: '1',
+          kqjjyd23y: prompt,
+        };
+
+        const created = await callMomenGraphQL<{ fz_zai_create_conversation?: number | string }>(
+          `mutation RunDeepSeekTask($agentId: String!, $inputArgs: Map_String_ObjectScalar!) {
+            fz_zai_create_conversation(zaiConfigId: $agentId, inputArgs: $inputArgs)
+          }`,
+          { agentId: MOMEN_AGENT_ID, inputArgs },
+          20000
+        );
+
+        const conversationId = Number(created.fz_zai_create_conversation);
+        if (!Number.isFinite(conversationId) || conversationId <= 0) {
+          throw new MomenApiError('Momen DeepSeek did not return a valid conversationId.');
+        }
+
+        const text = await pollMomenResult(conversationId, timeoutMs);
+        return {
+          text,
+          agentUsed: 'deepseek',
+          agentId: MOMEN_AGENT_ID,
+          latencyMs: Date.now() - t0,
+        };
+      } catch (err) {
+        lastErr = err;
+        if (attempt < maxAttempts) {
+          await new Promise((r) => setTimeout(r, 400 * attempt));
+        }
+      }
+    }
+
+    throw lastErr instanceof Error ? lastErr : new Error('Momen DeepSeek request failed.');
+  }
+
+  interface EmberPooledConv {
+    id: number;
+    roundsUsed: number;
+  }
+  const emberIdlePool: EmberPooledConv[] = [];
+  const EMBER_MAX_ROUNDS_PER_CONV = 8;
+
+  async function acquireEmberConversation(initialPromptForSingleShot?: string): Promise<{
+    conv: EmberPooledConv;
+    singleShotText: string | null;
+  }> {
+    const idle = emberIdlePool.pop();
+    if (idle) {
+      return { conv: idle, singleShotText: null };
+    }
+
+    const inputArgs = initialPromptForSingleShot ? { prompt: initialPromptForSingleShot } : {};
+    const created = await callMomenGraphQL<{ fz_zai_create_conversation?: number | string }>(
+      `mutation StartEmberTask($agentId: String!, $inputArgs: Map_String_ObjectScalar!) {
+        fz_zai_create_conversation(zaiConfigId: $agentId, inputArgs: $inputArgs)
+      }`,
+      { agentId: MOMEN_EMBER_AGENT_ID, inputArgs },
+      15000
+    );
+
+    const conversationId = Number(created.fz_zai_create_conversation);
+    if (!Number.isFinite(conversationId) || conversationId <= 0) {
+      throw new MomenApiError('Momen Muse Ember did not return a valid conversationId.');
+    }
+
+    // Momen automatically executes Turn 1 on fz_zai_create_conversation.
+    // Wait for Turn 1 to finish before sending a follow-up message.
+    try {
+      const firstReply = await pollMomenResult(conversationId, 20000);
+      const trimmed = firstReply.trim();
+      const looksEmptyNotice =
+        !trimmed ||
+        /^no input provided\.?$/i.test(trimmed) ||
+        /^please provide/i.test(trimmed);
+      if (initialPromptForSingleShot && !looksEmptyNotice) {
+        return {
+          conv: { id: conversationId, roundsUsed: 1 },
+          singleShotText: trimmed,
+        };
+      }
+    } catch (err) {
+      // Turn 1 with empty input can end with "response stream stopped without any content";
+      // the conversation is now settled and ready for fz_zai_send_ai_message.
+      const msg = err instanceof Error ? err.message : '';
+      if (!/no content|empty completed|AI_SERVICE_ERROR/i.test(msg)) {
+        throw err;
+      }
+    }
+
+    return { conv: { id: conversationId, roundsUsed: 1 }, singleShotText: null };
+  }
+
+  async function runMomenEmberTask(params: {
+    instructions: string;
+    prompt: string;
+    timeoutMs?: number;
+  }): Promise<MomenTaskResult> {
+    const { instructions, prompt, timeoutMs = 35000 } = params;
+    const t0 = Date.now();
+    const combinedText = `NEW INDEPENDENT TASK (ignore all earlier messages in this thread):\n${instructions}\n\n${prompt}`.slice(
+      0,
+      6000
+    );
+
+    let lastErr: unknown;
+    for (let attempt = 1; attempt <= 2; attempt++) {
+      let conv: EmberPooledConv | null = null;
+      try {
+        const acquired = await acquireEmberConversation(combinedText);
+        conv = acquired.conv;
+
+        if (acquired.singleShotText) {
+          if (conv.roundsUsed < EMBER_MAX_ROUNDS_PER_CONV) {
+            emberIdlePool.push(conv);
+          }
+          return {
+            text: acquired.singleShotText,
+            agentUsed: 'ember',
+            agentId: MOMEN_EMBER_AGENT_ID,
+            latencyMs: Date.now() - t0,
+          };
+        }
+
+        await callMomenGraphQL<{ fz_zai_send_ai_message?: number | string | null }>(
+          `mutation SendEmberMessage($conversationId: Long!, $text: String) {
+            fz_zai_send_ai_message(conversationId: $conversationId, text: $text)
+          }`,
+          { conversationId: conv.id, text: combinedText },
+          15000
+        );
+
+        const text = await pollMomenResult(conv.id, timeoutMs);
+        conv.roundsUsed += 1;
+        if (conv.roundsUsed < EMBER_MAX_ROUNDS_PER_CONV) {
+          emberIdlePool.push(conv);
+        }
+        return {
+          text,
+          agentUsed: 'ember',
+          agentId: MOMEN_EMBER_AGENT_ID,
+          latencyMs: Date.now() - t0,
+        };
+      } catch (err) {
+        lastErr = err;
+        // Do not return a failed/busy conversation back to the pool.
+        conv = null;
+        if (attempt < 2) {
+          await new Promise((r) => setTimeout(r, 250));
+        }
+      }
+    }
+
+    throw lastErr instanceof Error ? lastErr : new Error('Momen Muse Ember request failed.');
+  }
+
+  async function runMomenLightTask(params: {
+    level: string;
+    instructions: string;
+    prompt: string;
+    timeoutMs?: number;
+  }): Promise<MomenTaskResult> {
+    if (Date.now() >= emberUnavailableUntil) {
+      try {
+        return await runMomenEmberTask({
+          instructions: params.instructions,
+          prompt: params.prompt,
+          timeoutMs: params.timeoutMs,
+        });
+      } catch (err) {
+        const isNotFound =
+          err instanceof MomenApiError &&
+          (err.classification === 'AI_CONFIG_NOT_FOUND' ||
+            err.errorCode === 404 ||
+            /ai config not found/i.test(err.message));
+        if (isNotFound) {
+          emberUnavailableUntil = Date.now() + 60 * 1000;
+          console.warn(
+            `[Momen] Agent2 (${MOMEN_EMBER_AGENT_ID}, Muse Ember) returned AI_CONFIG_NOT_FOUND — routing light tasks to Momen DeepSeek (${MOMEN_AGENT_ID}) until Agent2 is wired/published in Momen.`
+          );
+        } else {
+          console.warn(
+            `[Momen] Agent2 (${MOMEN_EMBER_AGENT_ID}) failed (${err instanceof Error ? err.message : String(err)}) — retrying on Momen DeepSeek (${MOMEN_AGENT_ID}).`
+          );
+        }
+      }
+    }
+
+    return runMomenDeepSeekTask({
+      level: params.level,
+      instructions: params.instructions,
+      prompt: params.prompt,
+      timeoutMs: params.timeoutMs,
+    });
+  }
+
+  async function runMomenJsonTask(params: {
+    task: 'deepseek' | 'light';
+    level: string;
+    instructions: string;
+    prompt: string;
+    timeoutMs?: number;
+  }): Promise<{ parsed: Record<string, unknown>; meta: MomenTaskResult }> {
+    const exec = () =>
+      params.task === 'deepseek'
+        ? runMomenDeepSeekTask({
+            level: params.level,
+            instructions: params.instructions,
+            prompt: params.prompt,
+            timeoutMs: params.timeoutMs,
+          })
+        : runMomenLightTask({
+            level: params.level,
+            instructions: params.instructions,
+            prompt: params.prompt,
+            timeoutMs: params.timeoutMs,
+          });
+
+    let result = await exec();
+    let parsed = extractJsonObject(result.text);
+    if (!parsed) {
+      // One fast retry if the agent returned malformed/non-JSON output
+      result = await exec();
+      parsed = extractJsonObject(result.text);
+    }
+    if (!parsed) {
+      throw new MomenApiError('Momen AI did not return valid JSON.');
+    }
+    return { parsed, meta: result };
+  }
+
   app.post('/api/momen/start', async (req: Request, res: Response) => {
     const body = req.body || {};
     const firstMessage = asCleanString(body.firstMessage, 2000);
@@ -1539,41 +1895,99 @@ ${targetHint ? `Focus Rule Hint: ${targetHint}\n` : ''}Student's Hindi Answer: "
       return;
     }
 
-    const inputArgs = {
-      chpjsk3t6: asCleanString(body.tutorName, 80, 'मीरा'),
-      l38ev075y: asCleanString(body.topicTitle, 200, 'Hindi Conversation'),
-      j5r37hhxf: asCleanString(body.topicTitleHindi, 200, 'हिंदी बातचीत'),
-      os5o9r2e3: asCleanString(body.category, 80, 'Everyday Life'),
-      fkvpq027q: asCleanString(body.level, 16, 'B1'),
-      y8huo1i67: asCleanString(body.scenarioInstructions, 2000, 'Hold a natural Hindi conversation.'),
-      s5ck2wtza: asCleanString(body.targetVocab, 500, ''),
-      pzla9mnvu: asCleanString(body.studentName, 80, 'Student'),
-      f542bm3j7: String(Math.max(1, Number(body.currentTurn) || 1)),
-      mqvtr2ty1: String(Math.max(1, Number(body.targetTurns) || 5)),
-      kqjjyd23y: firstMessage,
-    };
+    const tutorName = asCleanString(body.tutorName, 80, 'मीरा');
+    const topicTitle = asCleanString(body.topicTitle, 200, 'Conversation Practice');
+    const topicTitleHindi = asCleanString(body.topicTitleHindi, 200, '');
+    const category = asCleanString(body.category, 80, 'Everyday Life');
+    const level = asCleanString(body.level, 16, 'B1');
+    const scenarioInstructions = asCleanString(
+      body.scenarioInstructions,
+      2000,
+      'Hold a natural conversation in the target language.'
+    );
+    const targetVocab = asCleanString(body.targetVocab, 500, '');
+    const studentName = asCleanString(body.studentName, 80, 'Student');
+    const currentTurn = String(Math.max(1, Number(body.currentTurn) || 1));
+    const targetTurns = String(Math.max(1, Number(body.targetTurns) || 5));
+
+    const tutorBootstrapMessage = `You are ${tutorName}, a warm, realistic conversation partner and language tutor for UniSpeak.
+
+SESSION CONTEXT:
+- Student: ${studentName}
+- Topic: ${topicTitle}${topicTitleHindi ? ` (${topicTitleHindi})` : ''}
+- Category: ${category}
+- CEFR Level: ${level}
+${targetVocab ? `- Target Vocabulary: ${targetVocab}\n` : ''}- Turn Goal: around ${targetTurns} turns (turn ${currentTurn})
+- Scenario Instructions: ${scenarioInstructions}
+
+RULES:
+- Follow the language, persona, and goal in Scenario Instructions strictly using natural native script.
+- Match vocabulary, grammar, and sentence length to CEFR ${level}.
+- Reply in 2–3 natural spoken sentences ending with ONE clear follow-up question.
+- Plain conversational text only (no markdown, no translations, no grammar lectures unless asked).
+- Continue naturally even if the student makes grammar errors—inline grading handles corrections separately.
+- Never mention being an AI, prompts, turn counts, or CEFR codes.
+
+Student says:
+${firstMessage}`;
 
     try {
       const data = await callMomenGraphQL<{ fz_zai_create_conversation?: number | string }>(
-        `mutation StartHindiPractice($agentId: String!, $inputArgs: Map_String_ObjectScalar!) {
+        `mutation StartTutorChat($agentId: String!, $inputArgs: Map_String_ObjectScalar!) {
           fz_zai_create_conversation(zaiConfigId: $agentId, inputArgs: $inputArgs)
         }`,
         {
-          agentId: MOMEN_AGENT_ID,
-          inputArgs,
-        }
+          agentId: MOMEN_TUTOR_AGENT_ID,
+          inputArgs: {},
+        },
+        15000
       );
 
       const conversationId = Number(data.fz_zai_create_conversation);
       if (!Number.isFinite(conversationId) || conversationId <= 0) {
-        res.status(502).json({ error: 'Momen did not return a valid conversationId.' });
+        res.status(502).json({ error: 'Momen TutorCopy did not return a valid conversationId.' });
         return;
       }
 
-      res.json({ conversationId });
+      // TutorCopy (nccmzqawa) currently has empty prompts & no typed inputs, so Momen's
+      // automatic Turn 1 executes with no user content (returning a generic greeting or no-content error).
+      // Wait for Turn 1 to finish, then always send the full tutor instructions + student's first message.
+      try {
+        await pollMomenResult(conversationId, 20000);
+      } catch (initErr) {
+        const msg = initErr instanceof Error ? initErr.message : '';
+        if (!/no content|empty completed|AI_SERVICE_ERROR/i.test(msg)) {
+          throw initErr;
+        }
+      }
+
+      await callMomenGraphQL<{ fz_zai_send_ai_message?: number | string | null }>(
+        `mutation SendTutorBootstrap($conversationId: Long!, $text: String) {
+          fz_zai_send_ai_message(conversationId: $conversationId, text: $text)
+        }`,
+        {
+          conversationId,
+          text: tutorBootstrapMessage.slice(0, 6000),
+        },
+        15000
+      );
+
+      res.json({ conversationId, aiEngine: 'momen-tutorcopy' });
     } catch (err) {
+      const isNotFound =
+        err instanceof MomenApiError &&
+        (err.classification === 'AI_CONFIG_NOT_FOUND' ||
+          err.errorCode === 404 ||
+          /ai config not found/i.test(err.message));
+      if (isNotFound) {
+        res.status(502).json({
+          error:
+            'TutorCopy (nccmzqawa) is not synced in Momen yet. Click "Sync changes" in Momen and try again.',
+        });
+        return;
+      }
       res.status(502).json({
-        error: err instanceof Error ? err.message : 'Unable to start Momen Hindi practice session.',
+        error: err instanceof Error ? err.message : 'Unable to start Momen TutorCopy session.',
       });
     }
   });
@@ -1653,7 +2067,11 @@ ${targetHint ? `Focus Rule Hint: ${targetHint}\n` : ''}Student's Hindi Answer: "
   });
 
   // =========================================================================
-  // Personalized Session Feedback Report & Inline Turn Grammar Check (Gemini)
+  // Momen-Powered Feedback, CEFR, Grammar Check, Translation, Lookup & Story
+  // - DeepSeek (jl9723q6n): live chat, /api/report, /api/assess-cefr
+  // - Muse Ember (bh5exczec): /api/analyze-turn, /api/translate,
+  //   /api/quick-lookup, /api/lookup, /api/story (falls back to Momen DeepSeek
+  //   only when Agent2 returns AI_CONFIG_NOT_FOUND)
   // =========================================================================
   const REPORT_LANG_LABELS: Record<string, string> = {
     hindi: 'Hindi',
@@ -1667,13 +2085,6 @@ ${targetHint ? `Focus Rule Hint: ${targetHint}\n` : ''}Student's Hindi Answer: "
   };
 
   app.post('/api/report', async (req: Request, res: Response) => {
-    if (!geminiAi) {
-      res.status(500).json({
-        error: 'Feedback evaluation service is not configured. Check GEMINI_API_KEY in Settings > Secrets.',
-      });
-      return;
-    }
-
     const rawMessages = Array.isArray(req.body?.messages) ? req.body.messages : [];
     const cleanedMessages: Array<{ role: 'user' | 'assistant'; content: string }> = [];
     for (const m of rawMessages) {
@@ -1699,130 +2110,69 @@ ${targetHint ? `Focus Rule Hint: ${targetHint}\n` : ''}Student's Hindi Answer: "
     const level = ['A1', 'A2', 'B1', 'B2'].includes(levelRaw) ? levelRaw : 'A1';
     const topicTitle = asCleanString(req.body?.topicTitle, 200, `${level} ${langName} Practice`);
     const topicCategory = asCleanString(req.body?.topicCategory, 80, 'Conversation');
-    const scenarioPrompt = asCleanString(req.body?.scenarioPrompt, 600, '');
-    const targetVocab = asCleanString(req.body?.targetVocab, 400, '');
 
     const transcriptLines = cleanedMessages
-      .slice(-40)
-      .map((m, i) => `${i + 1}. ${m.role === 'user' ? 'STUDENT' : 'TUTOR'}: ${m.content}`)
+      .slice(-20)
+      .map((m, i) => `${i + 1}. ${m.role === 'user' ? 'STUDENT' : 'TUTOR'}: ${m.content.slice(0, 280)}`)
       .join('\n');
 
     const studentAuditList = studentMessages
-      .slice(-20)
-      .map((m, i) => `Student Turn ${i + 1}: "${m.content}"`)
+      .slice(-12)
+      .map((m, i) => `${i + 1}: "${m.content.slice(0, 320)}"`)
       .join('\n');
 
-    const systemInstruction = `You are a rigorous, honest ${langName} language evaluator assessing a CEFR ${level} learner.
-Your job is to produce a deeply personalized, accurate Feedback Report based STRICTLY on what the STUDENT actually wrote in the transcript.
+    const summaryInstructions = `Strict ${langName} CEFR ${level} evaluator. Write EVERY JSON string value in ENGLISH ONLY (only quote 1-2 short ${langName} words if needed).
+Return ONLY minified raw JSON (no markdown, no extra text):
+{"overallSummary":"1-2 short honest English sentences","b1LevelCheck":"Needs ${level} Foundations|Developing ${level}|Solid ${level}|Ready for Next Level","assessedLevel":"A1|A2|B1|B2","strengths":["2 short English points"],"focusAreas":["2 short English fixes"],"suggestedDrills":["2 short English drills"]}`;
 
-CRITICAL EVALUATION RULES:
-1. NO GENERIC PRAISE OR EMPTY REPORTS: Never give cookie-cutter compliments ("stayed focused on the scenario", "review unfamiliar words"). Every single strength, focus area, drill, and correction MUST directly reference real phrases, words, or grammar patterns from the STUDENT turns below.
-2. CATCH EVERY REAL MISTAKE: Carefully inspect EVERY Student Turn verbatim for:
-   - Grammar & agreement errors (gender, plural/number, articles, cases, postpositions/prepositions, verb conjugation/tense/aspect, word order).
-   - Vocabulary, wrong word choice, script/spelling/transliteration mistakes that distort meaning or break grammar.
-   - Unnatural English fallback words mixed in where ${langName} is expected (unless minor natural loanwords like "phone", "train", "metro", "bus", "coffee", "hotel" that native speakers commonly use).
-   - Register/politeness mismatches (tu/vous, Sie/du, है/हैं, です/ます) or off-topic/fragmented replies that fail to answer what the Tutor asked.
-3. VERBATIM QUOTES IN "keyMistakes":
-   - Each entry's "original" MUST copy the exact problematic phrase or sentence from the Student Turn verbatim (never paraphrase or invent text the student didn't write).
-   - "better" MUST show the natural corrected ${langName} sentence preserving the student's intended meaning at CEFR ${level}.
-   - "why" MUST explain the exact grammar, agreement, vocabulary, or phrasing rule in crisp plain English (1–2 sentences).
-   - Include up to 8 highest-impact mistakes. Only return an empty keyMistakes array if EVERY Student Turn is genuinely accurate and natural for CEFR ${level}.
-4. HONEST CEFR LEVEL CHECK: Set "b1LevelCheck" to an accurate verdict relative to target ${level}, such as "Needs ${level} Foundations", "Developing ${level}", "Solid ${level}", or "Ready for Next Level".
-5. SPECIFIC DRILLS: "suggestedDrills" must contain 2–3 concrete mini-exercises using the exact grammar points or vocabulary the student struggled with in this session.`;
-
-    const promptInput = `Target Language: ${langName}
-Target CEFR Level: ${level}
-Lesson Topic: ${topicTitle} (${topicCategory})
-${scenarioPrompt ? `Scenario Goal: ${scenarioPrompt}\n` : ''}${targetVocab ? `Target Vocabulary: ${targetVocab}\n` : ''}
-STUDENT TURNS TO AUDIT WORD-BY-WORD (${studentMessages.length} turns):
+    const summaryPrompt = `Language: ${langName} | Level: ${level} | Topic: ${topicTitle} (${topicCategory})
+STUDENT TURNS (${studentMessages.length}):
 ${studentAuditList}
 
-FULL CONVERSATION TRANSCRIPT:
-${transcriptLines}`;
+CONTEXT:
+${transcriptLines}
+
+IMPORTANT: Output minified JSON with ALL field values written in ENGLISH ONLY.`;
+
+    // Select up to 5 student turns to check individually in parallel (tiny output, never hits TOKEN_LIMIT)
+    const turnsToCheck = studentMessages.slice(-5);
+
+    const checkSingleTurn = async (turnText: string): Promise<{ original: string; better: string; why: string } | null> => {
+      try {
+        const res = await runMomenJsonTask({
+          task: 'deepseek',
+          level,
+          instructions: `Check this single ${langName} CEFR ${level} sentence for grammar, agreement, postposition, conjugation, spelling, or unnatural English loanword errors. Return ONLY minified raw JSON (no markdown): {"hasError":boolean,"better":"corrected ${langName} sentence","why":"1 short ENGLISH sentence"}`,
+          prompt: `Sentence: "${turnText.slice(0, 260)}"\nIMPORTANT: Write "why" in ENGLISH ONLY.`,
+          timeoutMs: 30000,
+        });
+        if (!res.parsed.hasError) return null;
+        const better = typeof res.parsed.better === 'string' ? res.parsed.better.trim() : '';
+        const why = typeof res.parsed.why === 'string' ? res.parsed.why.trim() : '';
+        if (!better || better === turnText.trim()) return null;
+        return { original: turnText.trim(), better, why: why || `Check ${langName} grammar and phrasing here.` };
+      } catch {
+        return null;
+      }
+    };
 
     try {
-      const interaction = await geminiAi.interactions.create({
-        model: 'gemini-helium',
-        system_instruction: systemInstruction,
-        input: promptInput,
-        generation_config: { thinking_level: 'low' },
-        store: false,
-        response_format: {
-          type: 'text',
-          mime_type: 'application/json',
-          schema: {
-            type: 'object',
-            properties: {
-              overallSummary: {
-                type: 'string',
-                description:
-                  '2-3 specific, honest English sentences summarizing performance, referencing actual student quotes/phrases, and naming the main thing to improve.',
-              },
-              b1LevelCheck: {
-                type: 'string',
-                description: `Concise CEFR verdict relative to ${level}, e.g. Developing ${level}, Solid ${level}, or Ready for Next Level.`,
-              },
-              strengths: {
-                type: 'array',
-                items: { type: 'string' },
-                description:
-                  '2-3 specific things the student did well, citing exact phrases or choices they wrote.',
-              },
-              focusAreas: {
-                type: 'array',
-                items: { type: 'string' },
-                description:
-                  '2-4 concrete grammar, vocabulary, agreement, or phrasing areas the student needs to fix based on this transcript.',
-              },
-              suggestedDrills: {
-                type: 'array',
-                items: { type: 'string' },
-                description:
-                  '2-3 specific practice tasks or example sentences directly targeting the errors observed in this chat.',
-              },
-              keyMistakes: {
-                type: 'array',
-                items: {
-                  type: 'object',
-                  properties: {
-                    original: {
-                      type: 'string',
-                      description: 'Exact verbatim quote of what the student wrote that contains an error or sounds unnatural.',
-                    },
-                    better: {
-                      type: 'string',
-                      description: `Natural corrected sentence in ${langName}.`,
-                    },
-                    why: {
-                      type: 'string',
-                      description: 'Clear English explanation of the exact error and rule.',
-                    },
-                  },
-                  required: ['original', 'better', 'why'],
-                },
-                description: 'Specific grammar, vocabulary, agreement, or phrasing mistakes found in the student messages.',
-              },
-            },
-            required: [
-              'overallSummary',
-              'b1LevelCheck',
-              'strengths',
-              'focusAreas',
-              'suggestedDrills',
-              'keyMistakes',
-            ],
-          },
-        },
-      });
+      const [summaryRes, turnChecks] = await Promise.all([
+        runMomenJsonTask({
+          task: 'deepseek',
+          level,
+          instructions: summaryInstructions,
+          prompt: summaryPrompt,
+          timeoutMs: 40000,
+        }),
+        Promise.all(turnsToCheck.map((m) => checkSingleTurn(m.content))),
+      ]);
 
-      const rawText = interaction.output_text?.trim() || '';
-      const parsed = extractJsonObject(rawText);
-      if (!parsed) {
-        res.status(502).json({
-          error: 'Could not parse the evaluation report returned by AI. Please try again.',
-        });
-        return;
-      }
+      const parsed: Record<string, unknown> = {
+        ...summaryRes.parsed,
+        keyMistakes: turnChecks.filter((item): item is { original: string; better: string; why: string } => item !== null),
+      };
+      const meta = summaryRes.meta;
 
       const toCleanList = (val: unknown, max = 5): string[] =>
         Array.isArray(val)
@@ -1856,6 +2206,12 @@ ${transcriptLines}`;
         })
         .slice(0, 8);
 
+      const rawAssessed =
+        typeof parsed.assessedLevel === 'string' ? parsed.assessedLevel.trim().toUpperCase() : '';
+      const assessedLevel = ['A1', 'A2', 'B1', 'B2'].includes(rawAssessed)
+        ? (rawAssessed as 'A1' | 'A2' | 'B1' | 'B2')
+        : undefined;
+
       const report = {
         overallSummary:
           typeof parsed.overallSummary === 'string' && parsed.overallSummary.trim()
@@ -1865,6 +2221,7 @@ ${transcriptLines}`;
           typeof parsed.b1LevelCheck === 'string' && parsed.b1LevelCheck.trim()
             ? parsed.b1LevelCheck.trim()
             : `Developing ${level}`,
+        ...(assessedLevel ? { assessedLevel } : {}),
         strengths: toCleanList(parsed.strengths, 4),
         focusAreas: toCleanList(parsed.focusAreas, 4),
         suggestedDrills: toCleanList(parsed.suggestedDrills, 4),
@@ -1872,7 +2229,7 @@ ${transcriptLines}`;
         generatedAt: new Date().toISOString(),
       };
 
-      res.json({ report });
+      res.json({ report, aiEngine: `momen-${meta.agentUsed}` });
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Unable to evaluate session report.';
       res.status(502).json({ error: msg });
@@ -1880,11 +2237,6 @@ ${transcriptLines}`;
   });
 
   app.post('/api/analyze-turn', async (req: Request, res: Response) => {
-    if (!geminiAi) {
-      res.status(500).json({ error: 'Grammar check service is not configured.' });
-      return;
-    }
-
     const studentText = asCleanString(req.body?.studentText, 1200);
     if (!studentText) {
       res.status(400).json({ error: 'studentText is required.' });
@@ -1897,63 +2249,26 @@ ${transcriptLines}`;
     const levelRaw =
       typeof req.body?.level === 'string' ? req.body.level.trim().toUpperCase() : 'A1';
     const level = ['A1', 'A2', 'B1', 'B2'].includes(levelRaw) ? levelRaw : 'A1';
-    const tutorPrompt = asCleanString(req.body?.tutorPrompt, 500, '');
-    const topicTitle = asCleanString(req.body?.topicTitle, 180, `${level} ${langName}`);
+    const tutorPrompt = asCleanString(req.body?.tutorPrompt, 350, '');
+    const topicTitle = asCleanString(req.body?.topicTitle, 140, `${level} ${langName}`);
 
-    const systemInstruction = `You are a strict, helpful ${langName} CEFR ${level} grammar coach.
-Check the student's single response for genuine ${langName} grammar, agreement, conjugation, postposition/preposition, word-order, or meaning-changing vocabulary errors (and check whether it makes sense in context of the tutor's prompt).
-Keep natural spoken loanwords and minor punctuation/capitalization quirks intact unless grammatically wrong.
-If hasError is true, NEVER use "Natural!" as grammarTag.`;
+    const instructions = `You are a strict ${langName} CEFR ${level} grammar checker writing explanations in ENGLISH ONLY.
+Check the student's single response for genuine ${langName} grammar, gender/agreement, conjugation, postposition/preposition, word-order, spelling/word-choice, or unnatural English loanword errors.
+If hasError is true, NEVER use "Natural!" as grammarTag.
+Return ONLY a single minified raw JSON object (no markdown, no extra text):
+{"hasError":boolean,"corrected":"corrected ${langName} sentence","romanized":"Latin pronunciation guide","englishMeaning":"concise English meaning","explanation":"1-2 crisp English sentences explaining the exact fix","grammarTag":"Gender Agreement|Postpositions|Prepositions|Conjugation|Verb Tense|Word Order|Vocabulary|Natural!"}`;
 
-    const promptInput = `Topic: ${topicTitle}
-${tutorPrompt ? `Tutor's preceding line: "${tutorPrompt}"\n` : ''}Student wrote: "${studentText}"`;
+    const prompt = `Topic: ${topicTitle}
+${tutorPrompt ? `Tutor asked: "${tutorPrompt}"\n` : ''}Student wrote: "${studentText}"`;
 
     try {
-      const interaction = await geminiAi.interactions.create({
-        model: 'gemini-helium',
-        system_instruction: systemInstruction,
-        input: promptInput,
-        generation_config: { thinking_level: 'low' },
-        store: false,
-        response_format: {
-          type: 'text',
-          mime_type: 'application/json',
-          schema: {
-            type: 'object',
-            properties: {
-              hasError: { type: 'boolean' },
-              corrected: {
-                type: 'string',
-                description: `Corrected ${langName} sentence (or original sentence if already accurate).`,
-              },
-              romanized: {
-                type: 'string',
-                description: 'Concise pronunciation guide in Latin script.',
-              },
-              englishMeaning: {
-                type: 'string',
-                description: 'Concise English meaning of the corrected sentence.',
-              },
-              explanation: {
-                type: 'string',
-                description: '1-2 crisp English sentences explaining the exact fix or what made it accurate.',
-              },
-              grammarTag: {
-                type: 'string',
-                description:
-                  'Exact category: Gender Agreement | Postpositions | Prepositions | Conjugation | Verb Tense | Word Order | Vocabulary | Natural!',
-              },
-            },
-            required: ['hasError', 'corrected', 'romanized', 'englishMeaning', 'explanation', 'grammarTag'],
-          },
-        },
+      const { parsed, meta } = await runMomenJsonTask({
+        task: 'light',
+        level,
+        instructions,
+        prompt,
+        timeoutMs: 35000,
       });
-
-      const parsed = extractJsonObject(interaction.output_text?.trim() || '');
-      if (!parsed) {
-        res.status(502).json({ error: 'Unable to parse grammar check response.' });
-        return;
-      }
 
       const hasError = Boolean(parsed.hasError);
       const rawTag = typeof parsed.grammarTag === 'string' ? parsed.grammarTag.trim() : '';
@@ -1977,10 +2292,399 @@ ${tutorPrompt ? `Tutor's preceding line: "${tutorPrompt}"\n` : ''}Student wrote:
             typeof parsed.explanation === 'string' ? parsed.explanation.trim() : '',
           grammarTag,
         },
+        aiEngine: `momen-${meta.agentUsed}`,
       });
     } catch (err) {
       res.status(502).json({
         error: err instanceof Error ? err.message : 'Unable to analyze turn right now.',
+      });
+    }
+  });
+
+  app.post('/api/translate', async (req: Request, res: Response) => {
+    const text = asCleanString(req.body?.text, 2000);
+    if (!text) {
+      res.status(400).json({ error: 'text is required.' });
+      return;
+    }
+
+    const languageRaw =
+      typeof req.body?.language === 'string' ? req.body.language.trim().toLowerCase() : 'hindi';
+    const langName = REPORT_LANG_LABELS[languageRaw] || 'Hindi';
+    const levelRaw =
+      typeof req.body?.level === 'string' ? req.body.level.trim().toUpperCase() : 'A1';
+    const level = ['A1', 'A2', 'B1', 'B2'].includes(levelRaw) ? levelRaw : 'A1';
+
+    try {
+      const meta = await runMomenLightTask({
+        level,
+        instructions: `Translate the given ${langName} text into natural, clear American English for a CEFR ${level} learner. Output ONLY the English translation—no quotes, no labels, no notes, no pronunciation guide.`,
+        prompt: text,
+        timeoutMs: 25000,
+      });
+
+      const translation = meta.text.trim().replace(/^["']|["']$/g, '');
+      if (!translation) {
+        res.status(502).json({ error: 'Translation service returned an empty response.' });
+        return;
+      }
+
+      res.json({ translation, aiEngine: `momen-${meta.agentUsed}` });
+    } catch (err) {
+      res.status(502).json({
+        error: err instanceof Error ? err.message : 'Unable to translate right now.',
+      });
+    }
+  });
+
+  app.post('/api/quick-lookup', async (req: Request, res: Response) => {
+    const word = asCleanString(req.body?.text, 120);
+    if (!word) {
+      res.status(400).json({ error: 'text is required.' });
+      return;
+    }
+
+    const languageRaw =
+      typeof req.body?.language === 'string' ? req.body.language.trim().toLowerCase() : 'hindi';
+    const langName = REPORT_LANG_LABELS[languageRaw] || 'Hindi';
+    const levelRaw =
+      typeof req.body?.level === 'string' ? req.body.level.trim().toUpperCase() : 'A1';
+    const level = ['A1', 'A2', 'B1', 'B2'].includes(levelRaw) ? levelRaw : 'A1';
+    const context = asCleanString(req.body?.context, 220, '');
+
+    const cacheKey = `${languageRaw}:${word.toLowerCase()}`;
+    const cached = quickLookupCache.get(cacheKey);
+    if (cached) {
+      res.json({ data: cached, cached: true });
+      return;
+    }
+
+    try {
+      const { parsed, meta } = await runMomenJsonTask({
+        task: 'light',
+        level,
+        instructions: `You are a concise ${langName}-English glossary. Return ONLY minified raw JSON (no markdown, no extra text): {"english":"1-4 word English meaning","romanized":"Latin pronunciation guide","partOfSpeech":"noun|verb|adjective|adverb|phrase|particle"}`,
+        prompt: context ? `Word: "${word}"\nContext: "${context}"` : `Word: "${word}"`,
+        timeoutMs: 25000,
+      });
+
+      if (typeof parsed.english !== 'string' || !parsed.english.trim()) {
+        res.status(502).json({ error: 'Unable to parse word meaning.' });
+        return;
+      }
+
+      const entry = {
+        english: parsed.english.trim(),
+        romanized: typeof parsed.romanized === 'string' ? parsed.romanized.trim() : '',
+        partOfSpeech: typeof parsed.partOfSpeech === 'string' ? parsed.partOfSpeech.trim() : 'word',
+      };
+
+      if (quickLookupCache.size > 1500) quickLookupCache.clear();
+      quickLookupCache.set(cacheKey, entry);
+
+      res.json({ data: entry, aiEngine: `momen-${meta.agentUsed}` });
+    } catch (err) {
+      res.status(502).json({
+        error: err instanceof Error ? err.message : 'Unable to look up word right now.',
+      });
+    }
+  });
+
+  app.post('/api/lookup', async (req: Request, res: Response) => {
+    const word = asCleanString(req.body?.text, 120);
+    if (!word) {
+      res.status(400).json({ error: 'text is required.' });
+      return;
+    }
+
+    const languageRaw =
+      typeof req.body?.language === 'string' ? req.body.language.trim().toLowerCase() : 'hindi';
+    const langName = REPORT_LANG_LABELS[languageRaw] || 'Hindi';
+    const levelRaw =
+      typeof req.body?.level === 'string' ? req.body.level.trim().toUpperCase() : 'A1';
+    const level = ['A1', 'A2', 'B1', 'B2'].includes(levelRaw) ? levelRaw : 'A1';
+    const context = asCleanString(req.body?.context, 320, '');
+
+    try {
+      const { parsed, meta } = await runMomenJsonTask({
+        task: 'light',
+        level,
+        instructions: `You are a ${langName}-English dictionary for a CEFR ${level} learner. Return ONLY minified raw JSON (no markdown, no extra text): {"hindi":"word in ${langName} script","romanized":"Latin pronunciation","english":"English meaning in context","partOfSpeech":"Noun|Verb|Adjective|Adverb|Phrase","exampleHindi":"1 short natural ${langName} example sentence at CEFR ${level}","exampleEnglish":"English translation of exampleHindi"}`,
+        prompt: context ? `Word: "${word}"\nContext sentence: "${context}"` : `Word: "${word}"`,
+        timeoutMs: 30000,
+      });
+
+      if (typeof parsed.english !== 'string' || !parsed.english.trim()) {
+        res.status(502).json({ error: 'Unable to parse dictionary entry.' });
+        return;
+      }
+
+      res.json({
+        data: {
+          hindi: typeof parsed.hindi === 'string' && parsed.hindi.trim() ? parsed.hindi.trim() : word,
+          romanized: typeof parsed.romanized === 'string' ? parsed.romanized.trim() : '',
+          english: parsed.english.trim(),
+          partOfSpeech: typeof parsed.partOfSpeech === 'string' ? parsed.partOfSpeech.trim() : 'Word',
+          exampleHindi: typeof parsed.exampleHindi === 'string' ? parsed.exampleHindi.trim() : context,
+          exampleEnglish: typeof parsed.exampleEnglish === 'string' ? parsed.exampleEnglish.trim() : '',
+        },
+        aiEngine: `momen-${meta.agentUsed}`,
+      });
+    } catch (err) {
+      res.status(502).json({
+        error: err instanceof Error ? err.message : 'Unable to look up dictionary entry right now.',
+      });
+    }
+  });
+
+  app.post('/api/story', async (req: Request, res: Response) => {
+    const wordsList = asCleanString(req.body?.text, 600, '');
+    const theme = asCleanString(req.body?.context, 200, 'Everyday conversation');
+    const languageRaw =
+      typeof req.body?.language === 'string' ? req.body.language.trim().toLowerCase() : 'hindi';
+    const langName = REPORT_LANG_LABELS[languageRaw] || 'Hindi';
+    const levelRaw =
+      typeof req.body?.level === 'string' ? req.body.level.trim().toUpperCase() : 'A1';
+    const level = ['A1', 'A2', 'B1', 'B2'].includes(levelRaw) ? levelRaw : 'A1';
+
+    try {
+      const { parsed, meta } = await runMomenJsonTask({
+        task: 'light',
+        level,
+        instructions: `Write a very short 3-4 sentence CEFR ${level} ${langName} story (~40 words) using the target words. Return ONLY minified raw JSON (no markdown, no English translation): {"titleHindi":"short ${langName} title","titleEnglish":"short English title","hindiStory":"3-4 short ${langName} sentences","comprehensionQuestion":"1 short ${langName} question"}`,
+        prompt: `Theme: ${theme}\nWords: ${wordsList || `Common ${level} ${langName} words`}`,
+        timeoutMs: 35000,
+      });
+
+      if (typeof parsed.hindiStory !== 'string' || !parsed.hindiStory.trim()) {
+        res.status(502).json({ error: 'Unable to parse generated story.' });
+        return;
+      }
+
+      const hindiStory = parsed.hindiStory.trim();
+      let englishTranslation =
+        typeof parsed.englishTranslation === 'string' ? parsed.englishTranslation.trim() : '';
+
+      if (!englishTranslation) {
+        try {
+          const tr = await runMomenLightTask({
+            level,
+            instructions: `Translate this ${langName} short story into clear, natural American English. Output ONLY the English translation.`,
+            prompt: hindiStory,
+            timeoutMs: 25000,
+          });
+          englishTranslation = tr.text.trim().replace(/^["']|["']$/g, '');
+        } catch {
+          englishTranslation = '';
+        }
+      }
+
+      res.json({
+        data: {
+          titleHindi:
+            typeof parsed.titleHindi === 'string' && parsed.titleHindi.trim()
+              ? parsed.titleHindi.trim()
+              : `${langName} Story`,
+          titleEnglish:
+            typeof parsed.titleEnglish === 'string' && parsed.titleEnglish.trim()
+              ? parsed.titleEnglish.trim()
+              : theme,
+          hindiStory,
+          englishTranslation,
+          comprehensionQuestion:
+            typeof parsed.comprehensionQuestion === 'string'
+              ? parsed.comprehensionQuestion.trim()
+              : '',
+        },
+        aiEngine: `momen-${meta.agentUsed}`,
+      });
+    } catch (err) {
+      res.status(502).json({
+        error: err instanceof Error ? err.message : 'Unable to generate story right now.',
+      });
+    }
+  });
+
+  app.post('/api/assess-cefr', async (req: Request, res: Response) => {
+    const languageRaw =
+      typeof req.body?.language === 'string' ? req.body.language.trim().toLowerCase() : 'hindi';
+    const langName = REPORT_LANG_LABELS[languageRaw] || 'Hindi';
+    const currentRaw =
+      typeof req.body?.currentLevel === 'string' ? req.body.currentLevel.trim().toUpperCase() : 'A1';
+    const VALID_CEFR = ['A1', 'A2', 'B1', 'B2'] as const;
+    type ValidCefr = (typeof VALID_CEFR)[number];
+    const currentLevel: ValidCefr = VALID_CEFR.includes(currentRaw as ValidCefr)
+      ? (currentRaw as ValidCefr)
+      : 'A1';
+
+    const rawSessions = Array.isArray(req.body?.sessions) ? req.body.sessions : [];
+
+    interface TurnSample {
+      sessionIndex: number;
+      topicTitle: string;
+      topicLevel: string;
+      mode: string;
+      tutorPrompt: string;
+      studentText: string;
+      hadInlineError?: boolean;
+    }
+
+    const allTurns: TurnSample[] = [];
+    const activeSessionIndices = new Set<number>();
+    const distinctTopics = new Set<string>();
+
+    rawSessions.slice(0, 40).forEach((sess: unknown, sIdx: number) => {
+      if (!sess || typeof sess !== 'object') return;
+      const sObj = sess as Record<string, unknown>;
+      const topicTitle = asCleanString(sObj.topicTitle, 160, 'Conversation Practice');
+      const topicLevelRaw =
+        typeof sObj.topicLevel === 'string' ? sObj.topicLevel.trim().toUpperCase() : '';
+      const topicLevel = VALID_CEFR.includes(topicLevelRaw as ValidCefr) ? topicLevelRaw : '';
+      const mode = asCleanString(sObj.mode, 32, 'chat');
+      const msgs = Array.isArray(sObj.messages) ? sObj.messages : [];
+      let lastTutorPrompt = '';
+      for (const m of msgs) {
+        if (!m || typeof m !== 'object') continue;
+        const mObj = m as Record<string, unknown>;
+        const role = mObj.role === 'user' ? 'user' : mObj.role === 'assistant' ? 'assistant' : '';
+        const content = typeof mObj.content === 'string' ? mObj.content.trim() : '';
+        if (!content) continue;
+        if (role === 'assistant') {
+          lastTutorPrompt = content.slice(0, 200);
+        } else if (role === 'user') {
+          const corr =
+            mObj.correction && typeof mObj.correction === 'object'
+              ? (mObj.correction as Record<string, unknown>)
+              : null;
+          allTurns.push({
+            sessionIndex: sIdx,
+            topicTitle,
+            topicLevel,
+            mode,
+            tutorPrompt: lastTutorPrompt,
+            studentText: content.slice(0, 320),
+            hadInlineError: corr && typeof corr.hasError === 'boolean' ? corr.hasError : undefined,
+          });
+          activeSessionIndices.add(sIdx);
+          distinctTopics.add(topicTitle.toLowerCase());
+        }
+      }
+    });
+
+    if (allTurns.length < 3) {
+      res.status(400).json({
+        code: 'INSUFFICIENT_DATA',
+        error: `Send at least 3 replies in ${langName} before running a CEFR assessment (currently ${allTurns.length}).`,
+      });
+      return;
+    }
+
+    const sampledTurns = allTurns.slice(-18);
+    const basedOnTurns = allTurns.length;
+    const basedOnSessions = activeSessionIndices.size;
+    const countWords = (s: string) => s.trim().split(/\s+/).filter(Boolean).length;
+    const basedOnWords = allTurns.reduce((sum, t) => sum + countWords(t.studentText), 0);
+
+    const confidence: 'low' | 'medium' | 'high' =
+      basedOnTurns >= 20 && basedOnWords >= 120 && distinctTopics.size >= 2
+        ? 'high'
+        : basedOnTurns >= 8 && basedOnWords >= 45
+          ? 'medium'
+          : 'low';
+
+    const evidenceBlock = sampledTurns
+      .map((t, idx) => {
+        const flag = t.hadInlineError === true ? '[err]' : t.hadInlineError === false ? '[ok]' : '';
+        return `#${idx + 1} ${flag} Student: "${t.studentText}"`;
+      })
+      .join('\n');
+
+    const instructions = `You are a certified CEFR placement examiner grading a learner's actual ${langName} output strictly within A1, A2, B1, B2.
+A1: isolated words/tiny phrases, heavy English fallback. A2: simple short sentences, basic connectors, frequent errors. B1: connected multi-sentence turns expressing reasons/opinions with noticeable slips. B2: consistently fluent, nuanced, varied vocabulary, minor errors only.
+ZERO bias toward current track. Write ALL notes in concise ENGLISH citing real student words/errors.
+Return ONLY a single minified raw JSON object (no markdown, no extra text):
+{"level":"A1|A2|B1|B2","sublevel":"Low|Mid|High","rationale":"2 concise honest English sentences","nextSteps":["short1","short2"],"dimensions":{"grammar":{"level":"A1|A2|B1|B2","note":"1 short sentence"},"vocabulary":{"level":"A1|A2|B1|B2","note":"1 short sentence"},"fluency":{"level":"A1|A2|B1|B2","note":"1 short sentence"},"comprehension":{"level":"A1|A2|B1|B2","note":"1 short sentence"}}}`;
+
+    const prompt = `Language: ${langName} | Current Track (DO NOT bias): ${currentLevel} | Sample: ${basedOnTurns} turns, ${basedOnWords} words, ${basedOnSessions} session(s)
+${evidenceBlock}`;
+
+    try {
+      const { parsed, meta } = await runMomenJsonTask({
+        task: 'deepseek',
+        level: currentLevel,
+        instructions,
+        prompt,
+        timeoutMs: 45000,
+      });
+
+      const normalizeCefr = (v: unknown, fallback: ValidCefr): ValidCefr => {
+        const up = typeof v === 'string' ? v.trim().toUpperCase() : '';
+        return VALID_CEFR.includes(up as ValidCefr) ? (up as ValidCefr) : fallback;
+      };
+
+      const assessedLevel = normalizeCefr(parsed.level, currentLevel);
+      const rawSub = typeof parsed.sublevel === 'string' ? parsed.sublevel.trim() : '';
+      const sublevel: 'Low' | 'Mid' | 'High' =
+        rawSub === 'Low' || rawSub === 'High' ? rawSub : 'Mid';
+
+      const currentIdx = VALID_CEFR.indexOf(currentLevel);
+      const assessedIdx = VALID_CEFR.indexOf(assessedLevel);
+      const recommendation: 'stay' | 'move-up' | 'move-down' =
+        assessedIdx > currentIdx ? 'move-up' : assessedIdx < currentIdx ? 'move-down' : 'stay';
+
+      const rawDims =
+        parsed.dimensions && typeof parsed.dimensions === 'object'
+          ? (parsed.dimensions as Record<string, unknown>)
+          : {};
+      const cleanDim = (key: string) => {
+        const d =
+          rawDims[key] && typeof rawDims[key] === 'object'
+            ? (rawDims[key] as Record<string, unknown>)
+            : {};
+        return {
+          level: normalizeCefr(d.level, assessedLevel),
+          note:
+            typeof d.note === 'string' && d.note.trim()
+              ? d.note.trim()
+              : `Consistent with ${assessedLevel} ${langName} usage in your recent turns.`,
+        };
+      };
+
+      const nextSteps = Array.isArray(parsed.nextSteps)
+        ? parsed.nextSteps
+            .filter((x): x is string => typeof x === 'string' && x.trim().length > 0)
+            .map((x) => x.trim())
+            .slice(0, 3)
+        : [];
+
+      res.json({
+        assessment: {
+          level: assessedLevel,
+          sublevel,
+          confidence,
+          recommendation,
+          recommendedLevel: assessedLevel,
+          rationale:
+            typeof parsed.rationale === 'string' && parsed.rationale.trim()
+              ? parsed.rationale.trim()
+              : `Based on ${basedOnTurns} ${langName} replies, your current writing aligns closest with CEFR ${assessedLevel} (${sublevel}).`,
+          nextSteps,
+          dimensions: {
+            grammar: cleanDim('grammar'),
+            vocabulary: cleanDim('vocabulary'),
+            fluency: cleanDim('fluency'),
+            comprehension: cleanDim('comprehension'),
+          },
+          basedOnTurns,
+          basedOnWords,
+          basedOnSessions,
+          assessedAt: new Date().toISOString(),
+        },
+        aiEngine: `momen-${meta.agentUsed}`,
+      });
+    } catch (err) {
+      res.status(502).json({
+        error: err instanceof Error ? err.message : 'Unable to assess CEFR level right now.',
       });
     }
   });

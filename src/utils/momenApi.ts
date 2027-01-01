@@ -148,17 +148,24 @@ export async function pollMomenReply(
   const previousReply = options?.previousReply ?? null;
   const deadline = Date.now() + timeoutMs;
   let sawInFlight = false;
+  let consecutiveErrors = 0;
+  const MAX_CONSECUTIVE_ERRORS = 4;
 
   while (Date.now() < deadline) {
     if (signal?.aborted) {
       throw new DOMException('Polling cancelled', 'AbortError');
     }
 
+    const waitMs =
+      consecutiveErrors > 0
+        ? Math.min(4000, intervalMs + consecutiveErrors * 800)
+        : intervalMs;
+
     await new Promise<void>((resolve, reject) => {
       const timer = window.setTimeout(() => {
         signal?.removeEventListener('abort', onAbort);
         resolve();
-      }, intervalMs);
+      }, waitMs);
       const onAbort = () => {
         window.clearTimeout(timer);
         reject(new DOMException('Polling cancelled', 'AbortError'));
@@ -166,17 +173,39 @@ export async function pollMomenReply(
       signal?.addEventListener('abort', onAbort, { once: true });
     });
 
-    const res = await fetch('/api/momen/result', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      signal,
-      body: JSON.stringify({ conversationId }),
-    });
+    let res: Response;
+    try {
+      res = await fetch('/api/momen/result', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        signal,
+        body: JSON.stringify({ conversationId }),
+      });
+    } catch (err) {
+      if (err instanceof DOMException && err.name === 'AbortError') throw err;
+      consecutiveErrors += 1;
+      if (consecutiveErrors >= MAX_CONSECUTIVE_ERRORS) {
+        throw new Error('Lost connection while reading the tutor reply. Please try sending again.');
+      }
+      continue;
+    }
 
     const json = await res.json().catch(() => ({}));
     if (!res.ok || json.error) {
+      const isTransient =
+        res.status === 429 ||
+        res.status === 500 ||
+        res.status === 502 ||
+        res.status === 503 ||
+        res.status === 504;
+      if (isTransient && consecutiveErrors < MAX_CONSECUTIVE_ERRORS - 1) {
+        consecutiveErrors += 1;
+        continue;
+      }
       throw new Error(json.error || `Failed to read tutor reply (HTTP ${res.status}).`);
     }
+
+    consecutiveErrors = 0;
 
     const status = String(json.status || '').toUpperCase();
     const data = typeof json.data === 'string' ? json.data.trim() : '';
@@ -187,7 +216,7 @@ export async function pollMomenReply(
     }
 
     if (status === 'FAILED' || status === 'CANCELED' || status === 'CANCELLED') {
-      throw new Error(`Tutor reply ${status.toLowerCase()}. Please try sending your message again.`);
+      throw new Error(`Tutor reply ${status.toLowerCase()}.`);
     }
 
     if (status === 'COMPLETED') {

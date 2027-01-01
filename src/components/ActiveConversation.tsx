@@ -63,6 +63,7 @@ import {
 } from '../utils/speech';
 import { TutorAvatar } from './Icons';
 import { HoverHindiText } from './HoverHindiText';
+import { FeedbackReportModal } from './FeedbackReportModal';
 
 interface ActiveConversationProps {
   session: ChatSession;
@@ -71,6 +72,9 @@ interface ActiveConversationProps {
   profile: LearnerProfile;
   tunnel: TunnelConfig;
   vocab: VocabItem[];
+  allTopics?: TopicItem[];
+  completedTopicIds?: string[];
+  allSessionsForLang?: ChatSession[];
   isTopicCompleted: boolean;
   onUpdateProfile: (next: LearnerProfile) => void;
   onSelectLevel?: (lvl: CefrLevel) => void;
@@ -89,6 +93,9 @@ export function ActiveConversation({
   profile,
   tunnel,
   vocab,
+  allTopics,
+  completedTopicIds,
+  allSessionsForLang,
   isTopicCompleted,
   onUpdateProfile,
   onSelectLevel,
@@ -452,26 +459,33 @@ export function ActiveConversation({
       const pollController = new AbortController();
       momenPollAbortRef.current = pollController;
 
-      let conversationId = getStoredMomenConversationId(currentSessionId);
-      let isNewConversation = false;
       const activeDifficultyLevel = profileRef.current.level || topic.level || 'B1';
       const activeCefr = CEFR_PROFILES[activeDifficultyLevel] || CEFR_PROFILES.B1;
       const difficultyHeader = `Target language: ${langMeta.name} (${langMeta.nativeName}). Respond in ${langMeta.name}. Difficulty CEFR ${activeDifficultyLevel}: ${activeCefr.momenHint}`;
 
-      if (!conversationId) {
+      const startFreshConversation = async (includeRecentHistory: boolean): Promise<number> => {
         const baseScenario = activeStructuredQuestion
           ? `${topic.scenarioPrompt}\nFocus on this fixed question: "${activeStructuredQuestion.hindi}" (${activeStructuredQuestion.english}). Skill: ${activeStructuredQuestion.focusSkill}.${
               activeStructuredQuestion.targetHint ? ` Hint: ${activeStructuredQuestion.targetHint}` : ''
             }`
           : topic.scenarioPrompt;
-        const scenarioInstructions = `${difficultyHeader}\n${baseScenario}`;
+        const recentHistory = includeRecentHistory
+          ? sessionRef.current.messages
+              .slice(-6)
+              .filter((m) => m.id !== userMsg.id && m.content.trim().length > 0)
+              .map((m) => `${m.role === 'user' ? 'Student' : 'Tutor'}: ${m.content.trim()}`)
+              .join('\n')
+          : '';
+        const scenarioInstructions = recentHistory
+          ? `${difficultyHeader}\n${baseScenario}\nRecent chat context:\n${recentHistory}`
+          : `${difficultyHeader}\n${baseScenario}`;
 
         const targetVocab = (topic.keyVocab || [])
           .map((kv) => kv.hindi)
           .filter(Boolean)
           .join(', ');
 
-        conversationId = await startMomenConversation({
+        const newId = await startMomenConversation({
           tutorName: tutor.nameHindi || tutor.name,
           topicTitle: topic.title,
           topicTitleHindi: topic.titleHindi,
@@ -484,36 +498,67 @@ export function ActiveConversation({
           targetTurns,
           firstMessage: effectiveAnswer,
         });
-        setStoredMomenConversationId(currentSessionId, conversationId, {
+        setStoredMomenConversationId(currentSessionId, newId, {
           level: activeDifficultyLevel,
           language: activeLanguage,
         });
-        isNewConversation = true;
-      } else {
-        const meta = getStoredMomenMeta(currentSessionId);
-        const levelChanged = Boolean(meta?.level && meta.level !== activeDifficultyLevel);
-        const langChanged = Boolean(meta?.language && meta.language !== activeLanguage);
-        const messageForMomen =
-          levelChanged || langChanged
-            ? `[Difficulty update — respond in ${langMeta.name} at CEFR ${activeDifficultyLevel}. ${activeCefr.momenHint}]\nStudent says: ${effectiveAnswer}`
-            : effectiveAnswer;
-        await continueMomenConversation(conversationId, messageForMomen);
-        if (levelChanged || langChanged || !meta?.level) {
-          setStoredMomenMeta(currentSessionId, {
-            conversationId,
-            level: activeDifficultyLevel,
-            language: activeLanguage,
+        return newId;
+      };
+
+      const startTime = Date.now();
+      let conversationId = getStoredMomenConversationId(currentSessionId);
+      let replyText = '';
+      let lastSendErr: unknown = null;
+
+      for (let attempt = 0; attempt < 3; attempt++) {
+        if (pollController.signal.aborted || sessionRef.current.id !== currentSessionId) {
+          return;
+        }
+        try {
+          let isNewConversation = false;
+          if (!conversationId || attempt >= 1) {
+            // On retry, start a fresh Momen thread carrying recent context so a stuck thread never forces manual resend
+            const hasPrior = sessionRef.current.messages.some((m) => m.id !== userMsg.id);
+            conversationId = await startFreshConversation(Boolean(attempt >= 1 && hasPrior));
+            isNewConversation = true;
+          } else {
+            const meta = getStoredMomenMeta(currentSessionId);
+            const levelChanged = Boolean(meta?.level && meta.level !== activeDifficultyLevel);
+            const langChanged = Boolean(meta?.language && meta.language !== activeLanguage);
+            const messageForMomen =
+              levelChanged || langChanged
+                ? `[Difficulty update — respond in ${langMeta.name} at CEFR ${activeDifficultyLevel}. ${activeCefr.momenHint}]\nStudent says: ${effectiveAnswer}`
+                : effectiveAnswer;
+            await continueMomenConversation(conversationId, messageForMomen);
+            if (levelChanged || langChanged || !meta?.level) {
+              setStoredMomenMeta(currentSessionId, {
+                conversationId,
+                level: activeDifficultyLevel,
+                language: activeLanguage,
+              });
+            }
+          }
+
+          replyText = await pollMomenReply(conversationId, {
+            intervalMs: 1200,
+            timeoutMs: 45000,
+            signal: pollController.signal,
+            previousReply: isNewConversation ? null : previousReply,
           });
+          lastSendErr = null;
+          break;
+        } catch (err) {
+          if (err instanceof DOMException && err.name === 'AbortError') throw err;
+          lastSendErr = err;
+          if (attempt < 2) {
+            await new Promise((r) => window.setTimeout(r, 900 * (attempt + 1)));
+          }
         }
       }
 
-      const startTime = Date.now();
-      const replyText = await pollMomenReply(conversationId, {
-        intervalMs: 1500,
-        timeoutMs: 60000,
-        signal: pollController.signal,
-        previousReply: isNewConversation ? null : previousReply,
-      });
+      if (lastSendErr) {
+        throw lastSendErr;
+      }
 
       if (pollController.signal.aborted || sessionRef.current.id !== currentSessionId) {
         return;
@@ -662,14 +707,10 @@ export function ActiveConversation({
     if (msg.translation) return;
     setTranslatingIds((prev) => ({ ...prev, [msg.id]: true }));
     try {
-      const res = await fetch('/api/kaggle/analyze', {
+      const res = await fetch('/api/translate', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          tunnelUrl: tunnel.url,
-          model: tunnel.model,
-          apiFormat: tunnel.apiFormat,
-          task: 'translate',
           text: msg.content,
           language: activeLanguage,
           level: profileRef.current.level,
@@ -1189,12 +1230,6 @@ export function ActiveConversation({
             <span className="truncate sm:whitespace-normal">{errorBanner}</span>
           </span>
           <div className="flex items-center gap-2 shrink-0">
-            <button
-              onClick={onOpenSettings}
-              className="font-semibold underline text-amber-950 whitespace-nowrap"
-            >
-              Edit Tunnel URL
-            </button>
             <button onClick={() => setErrorBanner('')} aria-label="Dismiss alert">
               <X className="w-4 h-4" />
             </button>
@@ -1249,7 +1284,7 @@ export function ActiveConversation({
               </h2>
               <p className="text-xs text-neutral-500 mt-0.5">
                 {sending
-                  ? `Replying with ${tunnel.model}…`
+                  ? 'Replying…'
                   : isListening
                     ? 'Listening… tap the send button when you are ready'
                     : speakingMsgId
@@ -1960,163 +1995,26 @@ export function ActiveConversation({
 
       {/* Post-Chat Feedback Report Modal */}
       {showReportModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/35 backdrop-blur-[2px]">
-          <div className="bg-white rounded-2xl border border-neutral-200 shadow-2xl w-full max-w-xl max-h-[88vh] flex flex-col overflow-hidden">
-            <div className="flex items-center justify-between px-6 py-4 border-b border-neutral-100">
-              <div className="flex items-center gap-2">
-                <Sparkles className="w-5 h-5 text-[#4F46E5]" />
-                <h3 className="text-lg font-bold text-neutral-900">
-                  {langMeta.name} Feedback Report ({profile.level})
-                </h3>
-              </div>
-              <div className="flex items-center gap-1.5">
-                {session.report && !reportLoading && (
-                  <button
-                    type="button"
-                    onClick={() => void handleGenerateReport(true)}
-                    className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-semibold text-neutral-600 hover:bg-neutral-100 transition-colors"
-                    title="Re-analyze all messages in this conversation"
-                  >
-                    <RefreshCw className="w-3.5 h-3.5" />
-                    Refresh
-                  </button>
-                )}
-                <button
-                  onClick={() => setShowReportModal(false)}
-                  className="w-8 h-8 rounded-lg flex items-center justify-center text-neutral-500 hover:bg-neutral-100"
-                >
-                  <X className="w-5 h-5" />
-                </button>
-              </div>
-            </div>
-            <div className="flex-1 overflow-y-auto px-6 py-5 space-y-5">
-              {reportLoading ? (
-                <div className="py-12 flex flex-col items-center gap-3 text-sm text-neutral-600">
-                  <Loader2 className="w-6 h-6 animate-spin text-[#4F46E5]" />
-                  <span>Analyzing every {langMeta.name} message you wrote…</span>
-                </div>
-              ) : reportError ? (
-                <div className="p-4 rounded-2xl bg-rose-50 border border-rose-200 space-y-3">
-                  <div className="flex items-start gap-2.5 text-sm text-rose-900">
-                    <AlertCircle className="w-5 h-5 text-rose-600 shrink-0 mt-0.5" />
-                    <div>
-                      <div className="font-semibold">Could not generate feedback report</div>
-                      <p className="text-xs text-rose-800 mt-1 leading-relaxed">{reportError}</p>
-                    </div>
-                  </div>
-                  <div className="flex justify-end">
-                    <button
-                      type="button"
-                      onClick={() => void handleGenerateReport(true)}
-                      className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-semibold"
-                    >
-                      <RefreshCw className="w-3.5 h-3.5" />
-                      Try Again
-                    </button>
-                  </div>
-                </div>
-              ) : session.report ? (
-                <>
-                  <div className="p-4 rounded-2xl bg-[#EEF2FF] border border-indigo-200">
-                    <div className="text-xs font-semibold text-[#4F46E5]">
-                      Level Check: {session.report.b1LevelCheck}
-                    </div>
-                    <p className="text-sm text-neutral-800 mt-1 leading-relaxed">
-                      {session.report.overallSummary}
-                    </p>
-                  </div>
-
-                  <div className="grid sm:grid-cols-2 gap-4">
-                    <div>
-                      <h4 className="text-xs font-bold text-emerald-700 mb-2">What You Did Well</h4>
-                      <ul className="space-y-1.5 text-xs text-neutral-700">
-                        {session.report.strengths.map((s, i) => (
-                          <li key={i} className="leading-relaxed">• {s}</li>
-                        ))}
-                      </ul>
-                    </div>
-                    <div>
-                      <h4 className="text-xs font-bold text-amber-700 mb-2">Focus Areas</h4>
-                      <ul className="space-y-1.5 text-xs text-neutral-700">
-                        {session.report.focusAreas.map((f, i) => (
-                          <li key={i} className="leading-relaxed">• {f}</li>
-                        ))}
-                      </ul>
-                    </div>
-                  </div>
-
-                  {session.report.keyMistakes?.length > 0 ? (
-                    <div>
-                      <h4 className="text-xs font-bold text-neutral-900 mb-2">
-                        Exact Mistakes &amp; Corrections ({session.report.keyMistakes.length})
-                      </h4>
-                      <div className="space-y-2.5">
-                        {session.report.keyMistakes.map((km, i) => (
-                          <div
-                            key={i}
-                            className="p-3.5 rounded-xl bg-neutral-50 border border-neutral-200 text-xs"
-                          >
-                            <div className={`text-rose-700 line-through ${scriptFont}`}>
-                              {km.original}
-                            </div>
-                            <div className={`text-emerald-700 font-semibold ${scriptFont} mt-1`}>
-                              {km.better}
-                            </div>
-                            <div className="text-neutral-600 mt-1.5 leading-relaxed">{km.why}</div>
-                          </div>
-                        ))}
-                      </div>
-                    </div>
-                  ) : (
-                    <div className="p-3.5 rounded-xl bg-emerald-50 border border-emerald-200 text-xs text-emerald-900">
-                      No grammar or phrasing errors were flagged in your messages for {profile.level}.
-                    </div>
-                  )}
-
-                  {session.report.suggestedDrills?.length > 0 && (
-                    <div>
-                      <h4 className="text-xs font-bold text-indigo-800 mb-2">Recommended Practice Drills</h4>
-                      <ul className="space-y-1.5 text-xs text-neutral-700 bg-neutral-50 border border-neutral-200 rounded-xl p-3.5">
-                        {session.report.suggestedDrills.map((d, i) => (
-                          <li key={i} className="leading-relaxed">• {d}</li>
-                        ))}
-                      </ul>
-                    </div>
-                  )}
-                </>
-              ) : (
-                <div className="py-6 text-center space-y-2">
-                  <p className="text-sm font-medium text-neutral-800">
-                    Session marked complete and saved to History!
-                  </p>
-                  <p className="text-xs text-neutral-500">
-                    Your {langMeta.name} ({profile.level}) practice is saved locally and synced to your separate database when signed in.
-                  </p>
-                </div>
-              )}
-            </div>
-            <div className="px-6 py-3.5 bg-neutral-50 border-t border-neutral-100 flex justify-end gap-2">
-              <button
-                onClick={() => {
-                  setBonusChatUnlocked(true);
-                  setShowReportModal(false);
-                }}
-                className="px-4 py-2 rounded-xl text-sm font-medium text-neutral-600 hover:bg-neutral-200/70"
-              >
-                Keep Chatting
-              </button>
-              <button
-                onClick={() => {
-                  setShowReportModal(false);
-                  onBack();
-                }}
-                className="px-5 py-2 rounded-xl bg-[#4F46E5] text-white text-sm font-semibold"
-              >
-                Back to My Path
-              </button>
-            </div>
-          </div>
-        </div>
+        <FeedbackReportModal
+          session={session}
+          profile={profile}
+          allTopics={allTopics && allTopics.length > 0 ? allTopics : [topic]}
+          completedTopicIds={completedTopicIds || (isTopicCompleted ? [topic.id] : [])}
+          allSessionsForLang={allSessionsForLang || [session]}
+          reportLoading={reportLoading}
+          reportError={reportError}
+          onRefresh={() => void handleGenerateReport(true)}
+          onClose={() => setShowReportModal(false)}
+          onKeepChatting={() => {
+            setBonusChatUnlocked(true);
+            setShowReportModal(false);
+          }}
+          onBackToPath={() => {
+            setShowReportModal(false);
+            onBack();
+          }}
+          onSelectLevel={onSelectLevel}
+        />
       )}
     </div>
   );
